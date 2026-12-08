@@ -1,0 +1,16 @@
+# Render free-tier blueprint for the Long Tail proxy.
+# Deploy: connect this repo on Render, create a Web Service from this file,
+# then set COINGECKO_API_KEY in the Render dashboard (Environment tab).
+# The front end is served by the same service from ./public.
+services:
+  - type: web
+    name: long-tail-backtester
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: COINGECKO_API_KEY
+        sync: false

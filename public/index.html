@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Long Tail — Solana DEX Strategy Backtester</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="wrap">
+    <h1>Long Tail <span>Solana DEX Strategy Backtester</span></h1>
+    <p class="tagline">Test a trading rule on real Solana pool history, including the pools that died. No survivorship bias, fees and slippage on every result.</p>
+    <div class="badges">
+      <span id="modeBadge" class="badge">Checking data source…</span>
+      <span class="badge">Data by CoinGecko</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="card" id="poolSection">
+    <h2>1. Pick a Solana pool</h2>
+    <div class="pool-controls">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="trending">Trending</button>
+        <button class="tab" data-tab="top">Top by volume</button>
+      </div>
+      <div class="search-row">
+        <input id="searchInput" type="search" placeholder="Search pools by token name or symbol…" aria-label="Search pools">
+        <button id="searchBtn">Search</button>
+      </div>
+      <label class="dead-toggle">
+        <input type="checkbox" id="includeDead">
+        Include dead pools
+        <span class="hint">Most screeners hide dead pools. Turn this on to see the pools that died, and what they do to a backtest.</span>
+      </label>
+    </div>
+    <div id="poolList" class="pool-list"><p class="muted">Loading pools…</p></div>
+    <div id="poolDetail" class="pool-detail"></div>
+  </section>
+
+  <section class="card" id="strategySection">
+    <h2>2. Pick a strategy</h2>
+    <div class="strategies" id="strategyPicker"></div>
+    <div class="controls">
+      <label>Timeframe
+        <select id="timeframe">
+          <option value="hour" selected>Hour candles</option>
+          <option value="day">Day candles</option>
+        </select>
+      </label>
+      <label>Candles
+        <input id="candleLimit" type="number" min="10" max="1000" step="10" value="100">
+      </label>
+      <label>Starting capital (US$)
+        <input id="capital" type="number" min="10" step="10" value="1000">
+      </label>
+      <label>Taker fee (%)
+        <input id="feeRate" type="number" min="0" max="2" step="0.01" value="0.05">
+      </label>
+      <label>Slippage (%)
+        <input id="slippageRate" type="number" min="0" max="5" step="0.05" value="0.1">
+      </label>
+      <button id="runBtn" class="primary">Run backtest</button>
+    </div>
+    <p class="fineprint">Signals are computed on a candle's close and execute at the next candle's open, so the test cannot peek at the future. Fees and slippage apply on every fill. One position at a time, all in, no leverage, no shorting.</p>
+  </section>
+
+  <section class="card" id="resultsSection">
+    <h2>3. Results</h2>
+    <div id="resultsEmpty"><p class="muted">Pick a pool and run a backtest to see results here.</p></div>
+    <div id="results" hidden>
+      <div class="metrics" id="metrics"></div>
+      <div class="charts">
+        <figure>
+          <figcaption>Equity curve (US$)</figcaption>
+          <canvas id="equityChart" width="760" height="260"></canvas>
+        </figure>
+        <figure>
+          <figcaption>Pool price (US$)</figcaption>
+          <canvas id="priceChart" width="760" height="260"></canvas>
+        </figure>
+      </div>
+      <h3>Trades</h3>
+      <div class="table-wrap"><table id="tradesTable">
+        <thead><tr><th>Entry</th><th>Entry price</th><th>Exit</th><th>Exit price</th><th>Held (candles)</th><th>P&amp;L</th><th>P&amp;L %</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <div id="deadCompare" class="dead-compare"></div>
+    </div>
+  </section>
+
+  <section class="card" id="walletSection">
+    <h2>4. Solana wallet view <span class="muted">(read-only)</span></h2>
+    <p>Paste a Solana wallet address to see its token balances, priced live from CoinGecko. Nothing is signed and nothing leaves your browser except the address lookup.</p>
+    <div class="search-row">
+      <input id="walletInput" type="text" placeholder="Solana wallet address…" aria-label="Solana wallet address">
+      <button id="walletBtn">Look up</button>
+    </div>
+    <div id="walletResult"></div>
+  </section>
+
+  <section class="card" id="aboutSection">
+    <h2>How this works</h2>
+    <h3>How CoinGecko API is used</h3>
+    <p>Every price, pool and candle in this app comes from the CoinGecko Pro API onchain endpoints: trending pools, top pools by volume, pool search, pool detail and OHLCV candles. The browser never talks to CoinGecko directly; a small server proxy holds the API key and forwards reads. If the proxy has no key, the app runs on bundled demo data fetched from the same API, clearly labelled.</p>
+    <h3>How Solana is used</h3>
+    <p>All markets are Solana onchain pools (Raydium, PumpSwap, Orca and others), priced in SOL and USDC. Pool addresses are Solana addresses, and the wallet view reads Solana token balances onchain. The backtest itself runs on real Solana pool history, including pools that have since died, which CoinGecko keeps.</p>
+    <h3>Survivorship bias, in one sentence</h3>
+    <p>If you only test strategies on pools that are still alive, every strategy looks better than it is. The dead-pool toggle and the dead-pool comparison exist to show the bias, not hide it.</p>
+    <p class="fineprint">Data by CoinGecko. Prices are historical and do not predict future returns. This tool is for research, not financial advice.</p>
+  </section>
+</main>
+
+<footer class="wrap fineprint">
+  <p>Long Tail — Trading and Financial Markets with CoinGecko Data. Built for the Superteam Earn Long Tail track. Source code and setup instructions are in the project README.</p>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
