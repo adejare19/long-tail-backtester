@@ -109,10 +109,12 @@ function hasDemoData(pool) {
 }
 
 function poolIsDead(pool, high30d = 0) {
+  // Pass values through as-is: a missing reserve or price must reach
+  // deadPoolCheck as missing (unknown), not as the string "null".
   return deadPoolCheck({
     transactions: pool.transactions,
-    reserve_in_usd: String(pool.reserveUsd),
-    base_token_price_usd: String(pool.priceUsd),
+    reserve_in_usd: pool.reserveUsd ?? null,
+    base_token_price_usd: pool.priceUsd ?? null,
   }, high30d);
 }
 
@@ -159,7 +161,7 @@ function renderPools() {
     const chg = Number(p.priceChange.h24 ?? 0);
     const demoTag = state.mode === 'demo' && hasDemoData(p) ? '<span class="demo-tag">DEMO DATA</span>' : '';
     return `<button class="pool-row ${state.selected?.address === p.address ? 'selected' : ''}" data-address="${esc(p.address)}">
-      <span><span class="name">${esc(p.name)}</span>${dead.isDead ? '<span class="dead-badge">DEAD</span>' : ''}${demoTag}<br>
+      <span><span class="name">${esc(p.name)}</span>${dead.isDead ? '<span class="dead-badge">DEAD</span>' : ''}${dead.unknown ? '<span class="unknown-badge">UNKNOWN</span>' : ''}${demoTag}<br>
       <span class="sub">${esc(p.dex)} · reserve ${fmtUsd(p.reserveUsd, 0)} · 24h vol ${fmtUsd(Number(p.volumeUsd.h24 || 0), 0)}</span></span>
       <span class="num">${fmtPrice(p.priceUsd)}</span>
       <span class="num ${chg >= 0 ? 'pos' : 'neg'}">${fmtPct(chg)}</span>
@@ -228,7 +230,7 @@ function renderPoolDetail() {
   const ageDays = created ? Math.max(0, (Date.now() - created.getTime()) / 86400000) : null;
   const mint = p.baseToken || '';
   $('poolDetail').innerHTML = `
-    <h3>${esc(p.name)} ${dead.isDead ? '<span class="dead-badge">DEAD</span>' : ''}</h3>
+    <h3>${esc(p.name)} ${dead.isDead ? '<span class="dead-badge">DEAD</span>' : ''}${dead.unknown ? '<span class="unknown-badge">UNKNOWN</span>' : ''}</h3>
     <div class="stat-grid">
       <div class="stat"><b>${fmtPrice(p.priceUsd)}</b><span>Price (US$)</span></div>
       <div class="stat"><b class="${chg >= 0 ? 'pos' : 'neg'}">${fmtPct(chg)}</b><span>24h change</span></div>
@@ -242,6 +244,7 @@ function renderPoolDetail() {
     <p class="muted">Pool ${esc(p.address)} · created ${created ? created.toLocaleDateString() : 'unknown'}${ageDays !== null ? ` (${ageDays < 1 ? 'less than a day' : `${ageDays.toFixed(1)} days`} ago)` : ''}${mint ? ` · token mint ${esc(mint)}` : ''}</p>
     <p class="muted">Explore: <a href="https://solscan.io/account/${esc(p.address)}" target="_blank" rel="noopener">pool on Solscan</a>${mint ? ` · <a href="https://solscan.io/token/${esc(mint)}" target="_blank" rel="noopener">token on Solscan</a>` : ''}</p>
     ${dead.isDead ? `<div class="dead-note"><b>This pool looks dead.</b><br>${dead.reasons.map(esc).join('<br>')}<br><span class="muted">Rule: no trades in 24h, reserve under $1,000, or price down 90%+ from its highest close. The high used is the highest close, not a stray tick.</span></div>` : ''}
+    ${dead.unknown ? `<div class="unknown-note"><b>Cannot tell whether this pool is dead.</b><br>${dead.unknownReasons.map(esc).join('<br>')}<br><span class="muted">Missing data is not treated as proof of anything: a pool with no reported trades or reserve is unknown, not dead.</span></div>` : ''}
     ${dead.honeypotSuspect ? `<div class="honeypot-note"><b>Possible honeypot.</b><br>${dead.warnings.map(esc).join('<br>')}</div>` : ''}`;
 }
 
@@ -404,6 +407,7 @@ async function loadCohortData() {
 
 function cohortSummaryHtml(s, label) {
   const fmtMed = (v) => (v === null || v === undefined || !Number.isFinite(v) ? 'n/a' : fmtPct(v));
+  const fmtShare = (count, total, pct) => (total > 0 && pct !== null && pct !== undefined ? `${count} of ${total} (${pct.toFixed(1)}%)` : `${count} of ${total}`);
   return `<p class="muted">${esc(label)}</p>
     <div class="metrics">
       ${metric('Pools in cohort', String(s.poolsConsidered))}
@@ -411,8 +415,12 @@ function cohortSummaryHtml(s, label) {
       ${metric('Survivors', String(s.survivors))}
       ${metric('Dead', String(s.dead))}
       ${metric('Never traded', String(s.neverTraded ?? 0))}
-      ${metric('Insufficient data', String(s.insufficient))}
-      ${metric('Failure rate', s.failureRatePct === null ? 'n/a' : `${s.failureRatePct.toFixed(1)}%`)}
+      ${metric('Insufficient data', fmtShare(s.insufficient, s.poolsConsidered, s.insufficientSharePct))}
+      ${metric('Dead, of pools with data', fmtShare(s.dead, s.poolsWithData, s.confirmedDeadAmongEvaluablePct))}
+      ${metric('Survivors, of pools with data', fmtShare(s.survivors, s.poolsWithData, s.survivorsAmongEvaluablePct))}
+      ${metric('Near-dead by reserve, of pools without data', `${s.nearDeadByReserve ?? 0} of ${s.insufficient}`)}
+      ${metric('Near-dead under $100', `${s.nearDeadByReserveUnder100 ?? 0} of ${s.insufficient}`)}
+      ${metric('Unknown (no reserve data)', String(s.unknownInsufficient ?? 0))}
       ${metric('Catastrophic losses (≤ -90%)', String(s.catastrophicLosses))}
       ${metric('Median return, all pools', fmtMed(s.medianDipNetAll), (s.medianDipNetAll ?? 0) >= 0 ? 'pos' : 'neg')}
       ${metric('Median return, survivors only', fmtMed(s.medianDipNetSurvivors), (s.medianDipNetSurvivors ?? 0) >= 0 ? 'pos' : 'neg')}
@@ -438,6 +446,7 @@ async function renderCohortLab() {
   box.innerHTML = `
     <h3>Survivorship Bias Lab (cohort)</h3>
     <p>One survivor against one dead pool proves nothing. This lab runs the same rule on a whole cohort of pools created in the same window, dead or alive, and reports the median, not the best case.</p>
+    <p class="muted">A pool needed 30 or more minute candles in its first 5 hours to qualify, so only the most active pools were backtested. Most pools had too little price history to judge: that is insufficient coverage, not proof they did not trade. Pools without enough data are shown in three buckets (near-dead by reserve, reserve $1,000 or more, reserve not reported), never folded into one failure rate.</p>
     <p class="muted">Cohort: ${esc(cohort.sampleNote)} ${esc(cohort.observationWindow)} Fetched ${new Date(cohort.fetchedAt).toLocaleDateString()} from CoinGecko. ${esc(cohort.method)} Status is judged at the end of each pool's window: dead when reserve is under $1,000, the last close is down 90%+ from the highest close in the window, or the pool had no trades.</p>
     <div id="cohortSummary">${cohortSummaryHtml(cohort.summary, `Bundled run: ${esc(cohort.strategy)} at ${(cohort.feeRate * 100).toFixed(2)}% fee and ${(cohort.slippageRate * 100).toFixed(1)}% slippage.`)}</div>
     <button id="cohortBtn">Run the cohort with the current rule</button>
@@ -455,7 +464,9 @@ function runCohortLab(cohort) {
   };
   const results = cohort.pools.map((p) => {
     if ((p.status !== 'survivor' && p.status !== 'dead') || !p.candles || p.candles.length < 2) {
-      return { status: p.status === 'never-traded' ? 'never-traded' : 'insufficient', name: p.name, reason: p.reason || 'Not enough candles.' };
+      // Carry the reserve through so the summary can bucket pools without
+      // data (near-dead by reserve vs unknown). A missing reserve stays null.
+      return { status: p.status === 'never-traded' ? 'never-traded' : 'insufficient', name: p.name, reserveUsd: p.reserveUsd ?? null, reason: p.reason || 'Not enough candles.' };
     }
     const dip = runBacktest(p.candles, opts);
     const hold = runBacktest(p.candles, { ...opts, strategy: 'hold' });
@@ -479,7 +490,9 @@ function runCohortLab(cohort) {
   });
   const s = summarizeCohort(results);
   const rows = results
-    .filter((r) => r.status !== 'insufficient')
+    // Never-traded pools have no dip result to show, so they are listed
+    // in the insufficient-data paragraph below, not in the table.
+    .filter((r) => r.status === 'survivor' || r.status === 'dead')
     .map((r) => `<tr>
       <td>${esc(r.name)}${r.honeypotSuspect ? ' <span class="dead-badge">HONEYPOT?</span>' : ''}</td>
       <td>${new Date(r.createdAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
@@ -491,7 +504,7 @@ function runCohortLab(cohort) {
     </tr>`).join('');
   const missing = results.filter((r) => r.status === 'insufficient' || r.status === 'never-traded');
   out.innerHTML = `
-    ${cohortSummaryHtml(s, `Your run: ${esc(STRATEGIES[state.strategy].name)} at ${opts.feeRate * 100}% fee and ${opts.slippageRate * 100}% slippage, on each pool's first 24 hours.`)}
+    ${cohortSummaryHtml(s, `Your run: ${esc(STRATEGIES[state.strategy].name)} at ${opts.feeRate * 100}% fee and ${opts.slippageRate * 100}% slippage, on each pool's first 5 hours.`)}
     <div class="table-wrap"><table>
       <thead><tr><th>Pool</th><th>Created</th><th>Status</th><th>Trades</th><th>Return</th><th>Hold return</th><th>Max drawdown</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="7" class="muted">No pool had enough data to run.</td></tr>'}</tbody>
