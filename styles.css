@@ -153,6 +153,20 @@ th:first-child, td:first-child { text-align: left; }
 .assumptions-panel { margin-bottom: 16px; padding: 12px; border: 1px solid var(--card-border); border-radius: 8px; background: #0f1115; font-size: 13px; color: var(--muted); }
 .assumptions-panel b { color: var(--text); }
 
+.finding { margin: 0 0 12px; color: var(--text); font-size: 15px; max-width: 640px; }
+.finding b { color: var(--accent); }
+
+.surv-curve { display: grid; gap: 6px; margin: 10px 0; }
+.surv-row { display: grid; grid-template-columns: 64px 1fr 170px; gap: 10px; align-items: center; font-size: 13px; }
+.surv-row span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.surv-bar { background: #0f1115; border: 1px solid var(--card-border); border-radius: 6px; height: 14px; overflow: hidden; }
+.surv-bar div { background: var(--accent); height: 100%; }
+
+.scope-panel { margin: 14px 0; padding: 12px; border: 1px solid var(--card-border); border-radius: 8px; background: #0f1115; }
+.scope-toggle { display: flex; gap: 8px; margin-bottom: 8px; }
+.scope-toggle button.active { background: var(--accent-dim); border-color: var(--accent); color: var(--accent); }
+.scope-line { margin: 0; font-size: 14px; }
+
 .cohort-lab { font-size: 14px; }
 .cohort-lab h3 { margin-top: 0; }
 .cohort-lab .metrics { margin-top: 12px; }

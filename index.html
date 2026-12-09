@@ -11,6 +11,7 @@
   <div class="wrap">
     <h1>Long Tail <span>Solana DEX Strategy Backtester</span></h1>
     <p class="tagline">Test a trading rule on real Solana pool history, including the pools that died. Built to show the bias, not hide it. Fees and slippage on every result.</p>
+    <p class="finding" id="findingLine">Of 1,200 pools launched in one hour, only 38 (3.2%) were still trading in their fifth hour, and only 35 had enough price history to backtest. A survivors-only test of the breakout rule shows no gap at all: the median is 0% on survivors only and 0% across everything launched, because the rule made only 39 trades across 35 pools.</p>
     <div class="badges">
       <span id="modeBadge" class="badge">Checking data source…</span>
       <span class="badge">Data by CoinGecko</span>
@@ -114,7 +115,7 @@
     <h3>How Solana is used</h3>
     <p>All markets are Solana onchain pools (Raydium, PumpSwap, Orca and others), priced in SOL and USDC. Pool addresses are Solana addresses, and the wallet view reads SOL and SPL token balances from the public Solana RPC. The backtest itself runs on real Solana pool history, including pools that have since died, which CoinGecko keeps.</p>
     <h3>Survivorship bias, in one sentence</h3>
-    <p>If you only test strategies on pools that are still alive, every strategy looks better than it is. The cohort lab runs the rule on a whole cohort of pools created in the same window and reports the median, not the best case. Only 35 of 1,200 sampled pools had enough price history to backtest; 1,165 had too little data to judge, which is insufficient coverage, not proof they did not trade. A pool needed 30 or more minute candles in its first 5 hours to qualify, so only the most active pools were backtested, and that is itself a selection effect.</p>
+    <p>If you only test strategies on pools that are still alive, every strategy looks better than it is. The cohort lab runs the rule on a whole cohort of pools created in the same window and reports the median, not the best case. Only 35 of 1,200 sampled pools had enough price history to backtest; 1,165 had too little data to judge, which is insufficient coverage, not proof they did not trade. Of the 35, only 5 were still trading in their final hour with no 90% collapse, and 30 were dead by the window's own candles. The survival curve says the rest: only 38 of 1,200 pools (3.2%) were still trading in their fifth hour. A pool needed 30 or more minute candles in its first 5 hours to qualify, so only the most active pools were backtested, and that is itself a selection effect. Reserve and transaction counts are fetch-time snapshots, taken about 5 to 6 hours after each pool was created, not five-hour outcomes.</p>
     <h3>Fees, the honest version</h3>
     <p>PumpSwap charges 1.25% on a freshly graduated pool, falling to 0.30% as market cap grows. Raydium charges 0.25%. Non-canonical PumpSwap pools charge 0.30%. The defaults here (1.25% fee, 1.0% slippage) assume a fresh PumpSwap graduate, the typical long-tail pool. A flat slippage rate cannot capture price impact in a thin pool, so the app warns when an order is large against the pool reserve.</p>
     <p class="fineprint">Data by CoinGecko. Prices are historical and do not predict future returns. This tool is for research, not financial advice.</p>
