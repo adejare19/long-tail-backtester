@@ -397,6 +397,79 @@ function renderResults() {
 
 /* ---------- cohort lab ---------- */
 
+// Scope toggle state for the survivors-vs-everything comparison. Shared by
+// every scope panel on the page, so switching scope in one panel updates
+// the others too.
+let labScope = 'all'; // 'all' | 'survivors'
+const scopePanels = []; // { el, summary, ruleKey }
+
+const fmtMed = (v) => (v === null || v === undefined || !Number.isFinite(v) ? 'n/a' : fmtPct(v));
+
+function findingSentence(cohort) {
+  const sc = cohort.survivalCurve;
+  const s = cohort.summary;
+  const bo = s.breakout;
+  const boGap = bo && bo.gap !== null && bo.gap !== undefined ? bo.gap : null;
+  const boLine = boGap === null
+    ? 'The breakout rule made too few trades to compare.'
+    : boGap === 0
+      ? `A survivors-only test of the breakout rule shows no gap at all: the median is ${fmtMed(bo.medianSurvivors)} on survivors only and ${fmtMed(bo.medianAll)} across everything launched, because the rule made only ${bo.totalTrades} trades across ${s.poolsWithData} pools.`
+      : `A survivors-only test of the breakout rule overstates it by ${boGap.toFixed(1)} points.`;
+  return `Of ${s.poolsConsidered.toLocaleString('en-US')} pools launched in one hour, only ${sc.alive[4].toLocaleString('en-US')} (${sc.alivePct[4]}%) were still trading in their fifth hour, and only ${s.poolsWithData} had enough price history to backtest. ${boLine}`;
+}
+
+function survivalCurveHtml(curve, poolsWithData) {
+  const rows = curve.hours.map((h, i) => {
+    const n = curve.alive[i];
+    const pct = curve.alivePct[i];
+    return `<div class="surv-row"><span>Hour ${h}</span><div class="surv-bar"><div style="width:${pct}%"></div></div><span>${n.toLocaleString('en-US')} of ${curve.of.toLocaleString('en-US')} (${pct}%)</span></div>`;
+  }).join('');
+  return `<h3>Survival curve: who is still trading?</h3>
+    <p class="muted">${esc(curve.note)}</p>
+    <div class="surv-curve">${rows}</div>
+    <p class="muted">Nearly every pool trades in its first hour, then the market goes quiet: only ${curve.alivePct[1]}% are still trading in hour two. The backtest covers only the pools with enough price history, so the curve is the finding for the other ${curve.of - poolsWithData} pools.</p>`;
+}
+
+function renderScopePanel(panel) {
+  const { summary, ruleKey } = panel;
+  const bo = summary.breakout;
+  const medianAll = ruleKey === 'breakout' ? bo.medianAll : summary.medianDipNetAll;
+  const medianSurv = ruleKey === 'breakout' ? bo.medianSurvivors : summary.medianDipNetSurvivors;
+  const gap = ruleKey === 'breakout' ? bo.gap : summary.medianDipNetGap;
+  const shown = labScope === 'survivors' ? medianSurv : medianAll;
+  const scopeLabel = labScope === 'survivors' ? 'survivors only' : 'everything launched';
+  const gapText = gap === null || gap === undefined
+    ? 'Gap not available for this rule.'
+    : gap === 0
+      ? 'Survivors-only testing shows no gap at all for this rule: the median is the same either way.'
+      : gap > 0
+        ? `Survivors-only testing overstates this rule by ${gap.toFixed(1)} points.`
+        : `Survivors-only testing understates this rule by ${Math.abs(gap).toFixed(1)} points.`;
+  const line = panel.el.querySelector('.scope-line');
+  if (line) line.innerHTML = `<b>Median return (${esc(scopeLabel)}): ${fmtMed(shown)}</b><br>${esc(gapText)}`;
+  panel.el.querySelectorAll('.scope-toggle button').forEach((b) => b.classList.toggle('active', b.dataset.scope === labScope));
+}
+
+function wireScopePanel(el, summary, ruleKey) {
+  const panel = { el, summary, ruleKey };
+  scopePanels.push(panel);
+  el.querySelectorAll('.scope-toggle button').forEach((b) => b.addEventListener('click', () => {
+    labScope = b.dataset.scope;
+    scopePanels.forEach(renderScopePanel);
+  }));
+  renderScopePanel(panel);
+}
+
+function scopePanelPlaceholder() {
+  return `<div class="scope-panel">
+    <div class="scope-toggle">
+      <button data-scope="all">Everything launched</button>
+      <button data-scope="survivors">Survivors only</button>
+    </div>
+    <p class="scope-line"></p>
+  </div>`;
+}
+
 async function loadCohortData() {
   if (state.cohort) return state.cohort;
   const res = await fetch('cohort-data.json');
@@ -406,8 +479,8 @@ async function loadCohortData() {
 }
 
 function cohortSummaryHtml(s, label) {
-  const fmtMed = (v) => (v === null || v === undefined || !Number.isFinite(v) ? 'n/a' : fmtPct(v));
   const fmtShare = (count, total, pct) => (total > 0 && pct !== null && pct !== undefined ? `${count} of ${total} (${pct.toFixed(1)}%)` : `${count} of ${total}`);
+  const bo = s.breakout;
   return `<p class="muted">${esc(label)}</p>
     <div class="metrics">
       ${metric('Pools in cohort', String(s.poolsConsidered))}
@@ -415,11 +488,12 @@ function cohortSummaryHtml(s, label) {
       ${metric('Survivors', String(s.survivors))}
       ${metric('Dead', String(s.dead))}
       ${metric('Never traded', String(s.neverTraded ?? 0))}
+      ${metric('Unknown', String(s.unknown ?? 0))}
       ${metric('Insufficient data', fmtShare(s.insufficient, s.poolsConsidered, s.insufficientSharePct))}
       ${metric('Dead, of pools with data', fmtShare(s.dead, s.poolsWithData, s.confirmedDeadAmongEvaluablePct))}
       ${metric('Survivors, of pools with data', fmtShare(s.survivors, s.poolsWithData, s.survivorsAmongEvaluablePct))}
-      ${metric('Near-dead by reserve, of pools without data', `${s.nearDeadByReserve ?? 0} of ${s.insufficient}`)}
-      ${metric('Near-dead under $100', `${s.nearDeadByReserveUnder100 ?? 0} of ${s.insufficient}`)}
+      ${metric('Near-dead by reserve at fetch time, of pools without data', `${s.nearDeadByReserve ?? 0} of ${s.insufficient}`)}
+      ${metric('Near-dead under $100 at fetch time', `${s.nearDeadByReserveUnder100 ?? 0} of ${s.insufficient}`)}
       ${metric('Unknown (no reserve data)', String(s.unknownInsufficient ?? 0))}
       ${metric('Catastrophic losses (≤ -90%)', String(s.catastrophicLosses))}
       ${metric('Median return, all pools', fmtMed(s.medianDipNetAll), (s.medianDipNetAll ?? 0) >= 0 ? 'pos' : 'neg')}
@@ -430,6 +504,19 @@ function cohortSummaryHtml(s, label) {
       ${metric('Median max drawdown', s.medianDrawdownPct === null ? 'n/a' : `${s.medianDrawdownPct.toFixed(1)}%`, 'neg')}
       ${metric('Drawdown range', s.minDrawdownPct === null ? 'n/a' : `${s.minDrawdownPct.toFixed(1)}% to ${s.maxDrawdownPct.toFixed(1)}%`)}
       ${metric('Total trades', String(s.totalTrades))}
+      ${metric('Trades, survivors', String(s.tradesByGroup?.survivors ?? 0))}
+      ${metric('Trades, dead', String(s.tradesByGroup?.dead ?? 0))}
+      ${metric('Pools entered', `${s.enteredPools ?? 0} of ${s.poolsWithData} (${s.enteredSurvivors ?? 0} survivors, ${s.enteredDead ?? 0} dead)`)}
+      ${metric('Median return, entered only, all', fmtMed(s.medianEnteredDipAll), (s.medianEnteredDipAll ?? 0) >= 0 ? 'pos' : 'neg')}
+      ${metric('Median return, entered only, survivors', fmtMed(s.medianEnteredDipSurvivors), (s.medianEnteredDipSurvivors ?? 0) >= 0 ? 'pos' : 'neg')}
+      ${metric('Median return, entered only, dead', fmtMed(s.medianEnteredDipDead), (s.medianEnteredDipDead ?? 0) >= 0 ? 'pos' : 'neg')}
+      ${bo ? metric('Breakout median, all', fmtMed(bo.medianAll), (bo.medianAll ?? 0) >= 0 ? 'pos' : 'neg') : ''}
+      ${bo ? metric('Breakout median, survivors', fmtMed(bo.medianSurvivors), (bo.medianSurvivors ?? 0) >= 0 ? 'pos' : 'neg') : ''}
+      ${bo ? metric('Breakout median, dead', fmtMed(bo.medianDead), (bo.medianDead ?? 0) >= 0 ? 'pos' : 'neg') : ''}
+      ${bo ? metric('Breakout gap (survivors minus all)', bo.gap === null ? 'n/a' : `${bo.gap >= 0 ? '+' : ''}${bo.gap.toFixed(1)} points`) : ''}
+      ${bo ? metric('Breakout trades', `${bo.totalTrades} (${bo.tradesByGroup.survivors} survivors, ${bo.tradesByGroup.dead} dead)`) : ''}
+      ${bo ? metric('Breakout entered-only median, all', fmtMed(bo.medianEnteredAll), (bo.medianEnteredAll ?? 0) >= 0 ? 'pos' : 'neg') : ''}
+      ${bo ? metric('Breakout entered-only median, survivors', fmtMed(bo.medianEnteredSurvivors), (bo.medianEnteredSurvivors ?? 0) >= 0 ? 'pos' : 'neg') : ''}
     </div>
     <p class="bias-callout"><b>${esc(s.verdict)}</b></p>`;
 }
@@ -443,14 +530,36 @@ async function renderCohortLab() {
     box.innerHTML = `<h3>Survivorship Bias Lab (cohort)</h3><p class="muted">Cohort data could not be loaded: ${esc(err.message)}</p>`;
     return;
   }
+  const finding = findingSentence(cohort);
+  const findingEl = $('findingLine');
+  if (findingEl) findingEl.textContent = finding;
   box.innerHTML = `
     <h3>Survivorship Bias Lab (cohort)</h3>
+    <p class="finding">${esc(finding)}</p>
     <p>One survivor against one dead pool proves nothing. This lab runs the same rule on a whole cohort of pools created in the same window, dead or alive, and reports the median, not the best case.</p>
-    <p class="muted">A pool needed 30 or more minute candles in its first 5 hours to qualify, so only the most active pools were backtested. Most pools had too little price history to judge: that is insufficient coverage, not proof they did not trade. Pools without enough data are shown in three buckets (near-dead by reserve, reserve $1,000 or more, reserve not reported), never folded into one failure rate.</p>
-    <p class="muted">Cohort: ${esc(cohort.sampleNote)} ${esc(cohort.observationWindow)} Fetched ${new Date(cohort.fetchedAt).toLocaleDateString()} from CoinGecko. ${esc(cohort.method)} Status is judged at the end of each pool's window: dead when reserve is under $1,000, the last close is down 90%+ from the highest close in the window, or the pool had no trades.</p>
+    <p class="muted">A pool needed 30 or more minute candles in its first 5 hours to qualify, so only the most active pools were backtested. Most pools had too little price history to judge: that is insufficient coverage, not proof they did not trade. Pools without enough data are shown in three buckets (near-dead by reserve at fetch time, reserve $1,000 or more at fetch time, reserve not reported), never folded into one failure rate.</p>
+    <p class="muted">Cohort: ${esc(cohort.sampleNote)} ${esc(cohort.observationWindow)} Fetched ${new Date(cohort.fetchedAt).toLocaleDateString()} from CoinGecko. ${esc(cohort.method)} Status is judged at the end of each pool's window from the window's own candles: dead when the last close is down 90% or more from the highest close in the window, or when no trading minute was recorded in the final hour. Reserve and transaction counts are fetch-time snapshots, taken about 5 to 6 hours after each pool was created.</p>
+    ${survivalCurveHtml(cohort.survivalCurve, cohort.summary.poolsWithData)}
     <div id="cohortSummary">${cohortSummaryHtml(cohort.summary, `Bundled run: ${esc(cohort.strategy)} at ${(cohort.feeRate * 100).toFixed(2)}% fee and ${(cohort.slippageRate * 100).toFixed(1)}% slippage.`)}</div>
+    <div class="scope-panel" id="bundledScopePanel">
+      <div class="scope-toggle">
+        <button data-scope="all">Everything launched</button>
+        <button data-scope="survivors">Survivors only</button>
+      </div>
+      <p class="scope-line"></p>
+    </div>
+    ${cohort.summary.breakout ? `<div class="scope-panel" id="bundledBreakoutPanel">
+      <div class="scope-toggle">
+        <button data-scope="all">Everything launched</button>
+        <button data-scope="survivors">Survivors only</button>
+      </div>
+      <p class="scope-line"></p>
+    </div>
+    <p class="muted">The second toggle above is the breakout rule (${esc(cohort.strategy2)}). Its gap is ${cohort.summary.breakout.gap === 0 ? '0 points: the median is 0% either way, because the rule made only ' + cohort.summary.breakout.totalTrades + ' trades across ' + cohort.summary.poolsWithData + ' pools.' : cohort.summary.breakout.gap.toFixed(1) + ' points.'}</p>` : ''}
     <button id="cohortBtn">Run the cohort with the current rule</button>
     <div id="cohortOut"></div>`;
+  wireScopePanel($('bundledScopePanel'), cohort.summary, 'dip');
+  if (cohort.summary.breakout) wireScopePanel($('bundledBreakoutPanel'), cohort.summary, 'breakout');
   $('cohortBtn').addEventListener('click', () => runCohortLab(cohort));
 }
 
@@ -505,11 +614,14 @@ function runCohortLab(cohort) {
   const missing = results.filter((r) => r.status === 'insufficient' || r.status === 'never-traded');
   out.innerHTML = `
     ${cohortSummaryHtml(s, `Your run: ${esc(STRATEGIES[state.strategy].name)} at ${opts.feeRate * 100}% fee and ${opts.slippageRate * 100}% slippage, on each pool's first 5 hours.`)}
+    ${scopePanelPlaceholder()}
     <div class="table-wrap"><table>
       <thead><tr><th>Pool</th><th>Created</th><th>Status</th><th>Trades</th><th>Return</th><th>Hold return</th><th>Max drawdown</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="7" class="muted">No pool had enough data to run.</td></tr>'}</tbody>
     </table></div>
     ${missing.length > 0 ? `<p class="muted">Insufficient data, shown, not hidden (${missing.length}): ${missing.map((r) => `${esc(r.name)} (${esc(r.reason)})`).join('; ')}</p>` : ''}`;
+  const panel = out.querySelector('.scope-panel');
+  if (panel) wireScopePanel(panel, s, 'dip');
 }
 
 /* ---------- charts ---------- */

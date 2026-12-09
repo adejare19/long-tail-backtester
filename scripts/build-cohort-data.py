@@ -17,6 +17,11 @@ Caveats, stated honestly in the output file:
   so page boundaries shift and a few pools in the window may be missed. The
   cohort is a sample of the window, not an exhaustive census.
 - Pools with no OHLCV response are kept and labelled insufficient data, not dropped.
+- --traded-only is applied at fetch time on the trailing 24-hour
+  transaction counts, which include activity after each pool's window.
+  The sample therefore depends on later behaviour, not only on the window;
+  the survivor/dead label in the lab is built from the window's own candles
+  only, so the label stays time-consistent even though the sample is not.
 
 Needs only a CoinGecko Pro API key in the environment: COINGECKO_API_KEY.
 No key is read from any other place and none is written anywhere.
@@ -63,7 +68,7 @@ def main():
     ap.add_argument("--timeframe", default="minute", choices=["minute", "hour", "day"])
     ap.add_argument("--target", type=int, default=1200)
     ap.add_argument("--traded-only", action="store_true",
-                    help="Sample only pools with at least one buy or sell recorded.")
+                    help="Sample only pools with at least one buy or sell recorded (trailing 24h counts at fetch time, so the filter uses later behaviour).")
     ap.add_argument("--out", default="demo/cohort-raw.json")
     args = ap.parse_args()
 

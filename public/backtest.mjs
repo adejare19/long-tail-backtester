@@ -314,34 +314,79 @@ const MIN_POOLS_FOR_VERDICT = 10;
 const MIN_GROUP_FOR_VERDICT = 3;
 
 /**
+ * Per-rule cohort statistics for one rule result field (for example 'dip'
+ * or 'breakout'). Medians are over the pools with data; the gap is the
+ * survivors-only median minus the all-pools median. Trades per group and
+ * entered-only medians are reported alongside, because a rule that rarely
+ * fires can look flat on the all-pools median while its entered trades
+ * tell a different story. A median over entered pools only is labelled
+ * as such: pools the rule never entered are not evidence for it.
+ */
+function ruleStats(withData, survivors, dead, ruleKey) {
+  const val = (r) => r[ruleKey]?.totalReturnPct;
+  const trades = (r) => r[ruleKey]?.tradeCount ?? 0;
+  const medianAll = median(withData.map(val));
+  const medianSurvivors = median(survivors.map(val));
+  const medianDead = median(dead.map(val));
+  const enteredAll = withData.filter((r) => trades(r) > 0);
+  const enteredSurvivors = survivors.filter((r) => trades(r) > 0);
+  const enteredDead = dead.filter((r) => trades(r) > 0);
+  return {
+    medianAll,
+    medianSurvivors,
+    medianDead,
+    gap: medianSurvivors !== null && medianAll !== null ? medianSurvivors - medianAll : null,
+    totalTrades: withData.reduce((s, r) => s + trades(r), 0),
+    tradesByGroup: {
+      all: withData.reduce((s, r) => s + trades(r), 0),
+      survivors: survivors.reduce((s, r) => s + trades(r), 0),
+      dead: dead.reduce((s, r) => s + trades(r), 0),
+    },
+    enteredPools: enteredAll.length,
+    enteredSurvivors: enteredSurvivors.length,
+    enteredDead: enteredDead.length,
+    medianEnteredAll: median(enteredAll.map(val)),
+    medianEnteredSurvivors: median(enteredSurvivors.map(val)),
+    medianEnteredDead: median(enteredDead.map(val)),
+  };
+}
+
+/**
  * Summarize a cohort of per-pool backtest results.
- * Each result: { status: 'survivor' | 'dead' | 'insufficient' | 'never-traded',
+ * Each result: { status: 'survivor' | 'dead' | 'insufficient' | 'never-traded' | 'unknown',
  *   reserveUsd (for pools without data; null when the reserve was not reported),
  *   dip: { totalReturnPct, tradeCount, maxDrawdownPct },
- *   dipGross: { totalReturnPct }, hold: { totalReturnPct } }.
+ *   dipGross: { totalReturnPct }, hold: { totalReturnPct },
+ *   breakout (optional): { totalReturnPct, tradeCount, maxDrawdownPct } }.
  * The cohort is reported as three buckets, each with its denominator:
  * backtested pools (with confirmed dead and survivor shares among them),
- * pools without enough price data that are near-dead by reserve (reserve
- * under $1,000, the project's own dead-pool threshold), and pools without
- * enough price data whose reserve was not reported (unknown). There is no
- * single headline failure rate: most pools are unclassified, so any rate
- * without its denominator misleads. The verdict is refused when fewer
+ * pools without enough price data that are near-dead by reserve at fetch
+ * time (reserve under $1,000, the project's own dead-pool threshold),
+ * and pools without enough price data whose reserve was not reported
+ * (unknown). There is no single headline failure rate: most pools are
+ * unclassified, so any rate without its denominator misleads. A pool with
+ * status 'unknown' is counted in its own bucket, never in a median: an
+ * undecided pool is not a survivor. The verdict is refused when fewer
  * than 10 pools have data, when either group has fewer than 3 pools, or
  * when the cohort made no trades in total. Medians are used throughout:
- * one lucky pool must not carry the headline number.
+ * one lucky pool must not carry the headline number. A median on this
+ * few pools is an observation, not a result, and the verdict says so.
  */
 export function summarizeCohort(results) {
-  const withData = results.filter((r) => r.status !== 'insufficient' && r.status !== 'never-traded');
+  const withData = results.filter((r) => r.status !== 'insufficient' && r.status !== 'never-traded' && r.status !== 'unknown');
   const survivors = withData.filter((r) => r.status === 'survivor');
   const dead = withData.filter((r) => r.status === 'dead');
   const insufficient = results.filter((r) => r.status === 'insufficient');
   const neverTraded = results.filter((r) => r.status === 'never-traded');
-  const totalTrades = withData.reduce((sum, r) => sum + (r.dip?.tradeCount ?? 0), 0);
+  const unknown = results.filter((r) => r.status === 'unknown');
+  const dip = ruleStats(withData, survivors, dead, 'dip');
   const catastrophic = withData.filter((r) => (r.dip?.totalReturnPct ?? 0) <= -90).length;
   const drawdowns = withData.map((r) => r.dip.maxDrawdownPct);
 
   // Near-dead by reserve counts only pools without enough price data whose
-  // reserve was actually reported. A missing reserve is unknown, never $0.
+  // reserve was actually reported at fetch time. A missing reserve is
+  // unknown, never $0. The reserve is a fetch-time snapshot, not a
+  // five-hour outcome, and the verdict says so.
   const reserveOf = (r) => (r.reserveUsd === undefined || r.reserveUsd === null || r.reserveUsd === '' ? null : Number(r.reserveUsd));
   const nearDeadByReserve = insufficient.filter((r) => {
     const reserve = reserveOf(r);
@@ -361,7 +406,7 @@ export function summarizeCohort(results) {
   let refusalReason = null;
   if (withData.length < MIN_POOLS_FOR_VERDICT) {
     refusalReason = `only ${withData.length} pools had enough price data (need ${MIN_POOLS_FOR_VERDICT})`;
-  } else if (totalTrades === 0) {
+  } else if (dip.totalTrades === 0) {
     refusalReason = 'the rule made no trades at all';
   } else if (survivors.length < MIN_GROUP_FOR_VERDICT) {
     refusalReason = `only ${survivors.length} survivor${survivors.length === 1 ? '' : 's'} to compare against the dead pools (need ${MIN_GROUP_FOR_VERDICT})`;
@@ -369,22 +414,26 @@ export function summarizeCohort(results) {
     refusalReason = `only ${dead.length} dead pool${dead.length === 1 ? '' : 's'} to compare against the survivors (need ${MIN_GROUP_FOR_VERDICT})`;
   }
   const verdictRefused = refusalReason !== null;
-  const medianAll = median(withData.map((r) => r.dip.totalReturnPct));
-  const medianSurvivors = median(survivors.map((r) => r.dip.totalReturnPct));
-  const medianDead = median(dead.map((r) => r.dip.totalReturnPct));
   const medianHoldAll = median(withData.map((r) => r.hold.totalReturnPct));
   const medianHoldSurvivors = median(survivors.map((r) => r.hold.totalReturnPct));
   const medianGrossAll = median(withData.map((r) => r.dipGross.totalReturnPct));
+
+  // The breakout block is only present when the results carry breakout
+  // runs (the bundled cohort run does; a live lab run of another rule
+  // does not, and its fields stay absent rather than null).
+  const hasBreakout = results.some((r) => r.breakout !== undefined && r.breakout !== null);
+  const breakout = hasBreakout ? ruleStats(withData, survivors, dead, 'breakout') : null;
 
   let verdict = null;
   if (verdictRefused) {
     verdict = `Insufficient data: no verdict. ${refusalReason}.`;
   } else {
-    const gap = medianSurvivors - medianAll;
-    const coverage = `${withData.length} of ${results.length} sampled pools had enough price data to backtest; ${insufficient.length} had too little data to judge, of which ${nearDeadByReserve} had reserves under $1,000 and ${unknownInsufficient} had no reserve data at all.`;
+    const gap = dip.gap;
+    const coverage = `${withData.length} of ${results.length} sampled pools had enough price data to backtest; ${insufficient.length} had too little data to judge, of which ${nearDeadByReserve} had reserves under $1,000 at fetch time and ${unknownInsufficient} had no reserve data at all.`;
+    const observation = `A median on ${withData.length} pools is an observation, not a result.`;
     verdict = gap > 10
-      ? `Testing on survivors only overstates this rule by about ${gap.toFixed(1)} points: median ${medianSurvivors.toFixed(1)}% on survivors against ${medianAll.toFixed(1)}% across the pools with data. ${coverage}`
-      : `The rule held up about as well across the pools with data (median ${medianAll.toFixed(1)}%) as on survivors only (median ${medianSurvivors.toFixed(1)}%). ${coverage}`;
+      ? `Testing on survivors only overstates this rule by about ${gap.toFixed(1)} points: median ${dip.medianSurvivors.toFixed(1)}% on survivors against ${dip.medianAll.toFixed(1)}% across the pools with data. ${coverage} ${observation}`
+      : `The rule held up about as well across the pools with data (median ${dip.medianAll.toFixed(1)}%) as on survivors only (median ${dip.medianSurvivors.toFixed(1)}%). ${coverage} ${observation}`;
   }
 
   return {
@@ -394,11 +443,12 @@ export function summarizeCohort(results) {
     dead: dead.length,
     insufficient: insufficient.length,
     neverTraded: neverTraded.length,
+    unknown: unknown.length,
     // Three buckets, each with its denominator. No single headline rate:
     // most pools are unclassified, so a rate without its denominator
     // misleads. Confirmed dead and survivors are shares of the pools
     // with data only; near-dead by reserve is a share of the pools
-    // without enough price data.
+    // without enough price data, judged on the reserve at fetch time.
     nearDeadByReserve,
     nearDeadByReserveUnder100,
     unknownInsufficient,
@@ -406,10 +456,19 @@ export function summarizeCohort(results) {
     survivorsAmongEvaluablePct: withData.length > 0 ? (survivors.length / withData.length) * 100 : null,
     insufficientSharePct: results.length > 0 ? (insufficient.length / results.length) * 100 : null,
     catastrophicLosses: catastrophic,
-    totalTrades,
-    medianDipNetAll: medianAll,
-    medianDipNetSurvivors: medianSurvivors,
-    medianDipNetDead: medianDead,
+    totalTrades: dip.totalTrades,
+    tradesByGroup: dip.tradesByGroup,
+    enteredPools: dip.enteredPools,
+    enteredSurvivors: dip.enteredSurvivors,
+    enteredDead: dip.enteredDead,
+    medianDipNetAll: dip.medianAll,
+    medianDipNetSurvivors: dip.medianSurvivors,
+    medianDipNetDead: dip.medianDead,
+    medianDipNetGap: dip.gap,
+    medianEnteredDipAll: dip.medianEnteredAll,
+    medianEnteredDipSurvivors: dip.medianEnteredSurvivors,
+    medianEnteredDipDead: dip.medianEnteredDead,
+    breakout,
     medianHoldNetAll: medianHoldAll,
     medianHoldNetSurvivors: medianHoldSurvivors,
     medianDipGrossAll: medianGrossAll,
@@ -420,6 +479,32 @@ export function summarizeCohort(results) {
     verdictRefused,
     verdict,
   };
+}
+
+/**
+ * Classify one pool from its fetch-time snapshot only (reserve and trailing
+ * 24h transactions as CoinGecko reported them at fetch time). This is a
+ * later snapshot, not a five-hour outcome: the reserve and transaction
+ * counts describe the pool hours after its window, so they can say the pool
+ * looked near-dead at fetch time, never that it died inside the window.
+ *
+ * The label needs both checks to be available. When no death criterion is
+ * confirmed but a required check is missing, the pool is unknown, not a
+ * survivor: a missing reserve could be a dead pool, and a missing trade
+ * count could be a pool that never traded.
+ */
+export function classifyReserveSnapshot({ reserveUsd, transactions }) {
+  const reasons = [];
+  const reserveKnown = reserveUsd !== undefined && reserveUsd !== null && reserveUsd !== '' && Number.isFinite(Number(reserveUsd));
+  const tx24 = transactions?.h24;
+  const buysKnown = tx24?.buys !== undefined && tx24?.buys !== null;
+  const sellsKnown = tx24?.sells !== undefined && tx24?.sells !== null;
+  if (!reserveKnown) reasons.push('Reserve data missing: cannot check the reserve rule.');
+  if (!buysKnown || !sellsKnown) reasons.push('Transaction data missing: cannot tell whether the pool traded.');
+  if (reasons.length > 0) return { status: 'unknown', reasons };
+  const reserve = Number(reserveUsd);
+  if (reserve < 1000) return { status: 'near-dead', reasons: [`Reserve is $${reserve.toFixed(2)}, under $1,000 at fetch time.`] };
+  return { status: 'ok', reasons: [`Reserve is $${reserve.toFixed(2)} at fetch time.`] };
 }
 
 /**
