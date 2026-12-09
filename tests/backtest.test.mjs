@@ -114,6 +114,129 @@ test('dip strategy with a 1% dip threshold and maxHold 2: two short round trips'
   approx(r.endEquity, 1202.04, 'end equity');
 });
 
+test('dip strategy: no rebuy straight after a losing exit', () => {
+  // Closes fall steadily after the first dip. Without the exit reset the
+  // old 102 high survives the losing exit and the rule buys again at once.
+  const falling = [
+    { t: 0, o: 100, h: 100, l: 100, c: 100, v: 1000 },
+    { t: 1, o: 100, h: 102, l: 102, c: 102, v: 1000 },
+    { t: 2, o: 102, h: 96, l: 96, c: 96, v: 1000 },
+    { t: 3, o: 96, h: 95, l: 95, c: 95, v: 1000 },
+    { t: 4, o: 95, h: 90, l: 90, c: 90, v: 1000 },
+    { t: 5, o: 90, h: 89, l: 89, c: 89, v: 1000 },
+    { t: 6, o: 89, h: 88, l: 88, c: 88, v: 1000 },
+    { t: 7, o: 88, h: 87, l: 87, c: 87, v: 1000 },
+    { t: 8, o: 87, h: 86, l: 86, c: 86, v: 1000 },
+    { t: 9, o: 86, h: 85, l: 85, c: 85, v: 1000 },
+  ];
+  const r = runBacktest(falling, {
+    strategy: 'dip', capital: 1000, feeRate: 0, slippageRate: 0,
+    dipPct: 5, takeProfitPct: 10, maxHold: 2,
+  });
+  // One trade: in at open 96, out at open 90 after maxHold. No second buy.
+  assert.equal(r.tradeCount, 1);
+  approx(r.trades[0].entryPrice, 96, 'entry price');
+  approx(r.trades[0].exitPrice, 90, 'exit price');
+  approx(r.trades[0].pnl, -62.5, 'trade pnl');
+  assert.equal(r.trades[0].barsHeld, 2);
+  approx(r.endEquity, 937.5, 'end equity');
+});
+
+test('hold strategy with fees: bars held counted and final equity reflects exit costs', () => {
+  const r = runBacktest(FIXTURE, {
+    strategy: 'hold', capital: 1000, feeRate: 0.0005, slippageRate: 0.001,
+  });
+  // Buy fill 100.1, fee 0.50, shares 999.50 / 100.1 = 9.98501.
+  // Sell fill 109.89, gross 1097.25, fee 0.55, cash 1096.70.
+  assert.equal(r.tradeCount, 1);
+  assert.equal(r.trades[0].barsHeld, 9);
+  approx(r.endEquity, 1096.7, 'end equity');
+  approx(r.equityCurve[9].equity, 1096.7, 'final equity point equals end equity');
+  approx(r.maxDrawdownPct, 6.86, 'max drawdown');
+});
+
+test('forced exit drawdown includes exit costs (hold, steep fees)', () => {
+  const rising = [
+    { t: 0, o: 100, h: 100, l: 100, c: 100, v: 1000 },
+    { t: 1, o: 101, h: 105, l: 105, c: 105, v: 1000 },
+    { t: 2, o: 106, h: 110, l: 110, c: 110, v: 1000 },
+  ];
+  const r = runBacktest(rising, {
+    strategy: 'hold', capital: 1000, feeRate: 0.05, slippageRate: 0.05,
+  });
+  // Buy fill 105, fee 50, shares 9.04762. Sell fill 104.5, gross 945.48,
+  // fee 47.27, cash 898.20. Marked drawdown peaks at 9.52%; the exit
+  // costs push the true drawdown to 10.18%.
+  approx(r.endEquity, 898.2, 'end equity');
+  approx(r.equityCurve[2].equity, 898.2, 'final equity point equals end equity');
+  approx(r.maxDrawdownPct, 10.18, 'max drawdown includes exit costs');
+});
+
+test('forced exit drawdown includes exit costs (breakout, steep fees)', () => {
+  // Prices rise steadily, so the breakout rule holds to the end and exits
+  // at the last close. Marked drawdown peaks at 8.64%; the exit costs
+  // push the true drawdown to 14.34%.
+  const rising = Array.from({ length: 8 }, (_, i) => ({
+    t: i, o: i === 0 ? 100 : 99 + i, h: 100 + i, l: 100 + i, c: 100 + i, v: 1000,
+  }));
+  const r = runBacktest(rising, {
+    strategy: 'breakout', capital: 1000, feeRate: 0.05, slippageRate: 0.05,
+    lookback: 2, stopLossPct: 5,
+  });
+  // Buy signal at close 102 (above the 100-101 window high), in at open 102.
+  // Buy fill 107.10, fee 50, shares 8.87021. Forced exit at close 107:
+  // sell fill 101.65, gross 901.66, fee 45.08, cash 856.57.
+  assert.equal(r.tradeCount, 1);
+  approx(r.trades[0].entryPrice, 107.1, 'entry fill');
+  approx(r.trades[0].exitPrice, 101.65, 'exit fill');
+  approx(r.endEquity, 856.57, 'end equity');
+  approx(r.equityCurve[7].equity, 856.57, 'final equity point equals end equity');
+  approx(r.maxDrawdownPct, 14.34, 'max drawdown includes exit costs');
+});
+
+test('candles are sorted and duplicates dropped, with a warning', () => {
+  const messy = [FIXTURE[2], FIXTURE[0], FIXTURE[1], FIXTURE[1], ...FIXTURE.slice(3)];
+  const r = runBacktest(messy, { strategy: 'hold', capital: 1000, feeRate: 0, slippageRate: 0 });
+  assert.equal(r.candles, 10);
+  assert.equal(r.droppedCandles, 1);
+  assert.ok(r.warnings.some((w) => w.includes('Dropped 1 candle')));
+  approx(r.endEquity, 1100, 'end equity');
+});
+
+test('small samples carry a warning', () => {
+  const r = runBacktest(FIXTURE.slice(0, 5), { strategy: 'hold', capital: 1000, feeRate: 0, slippageRate: 0 });
+  assert.ok(r.warnings.some((w) => w.includes('Small sample')));
+  const forty = Array.from({ length: 40 }, (_, i) => ({
+    t: i, o: 100 + i, h: 100 + i, l: 100 + i, c: 100 + i, v: 1000,
+  }));
+  const big = runBacktest(forty, { strategy: 'hold', capital: 1000, feeRate: 0, slippageRate: 0 });
+  assert.ok(!big.warnings.some((w) => w.includes('Small sample')));
+});
+
+test('deadPoolCheck: flags a honeypot-shaped pool as a warning, not a death verdict', () => {
+  const qrlLike = {
+    transactions: { h24: { buys: 38482, sells: 18249, buyers: 2022, sellers: 15 } },
+    reserve_in_usd: '16613.81',
+    base_token_price_usd: '0.0000001788',
+  };
+  // Highest CLOSE in the window is 0.000125, not the bad $36.11 tick.
+  const r = deadPoolCheck(qrlLike, 0.000125);
+  assert.equal(r.isDead, true); // down 99.86% from the highest close
+  assert.equal(r.honeypotSuspect, true);
+  assert.equal(r.warnings.length, 1);
+  assert.match(r.warnings[0], /2,022 buyers but only 15 sellers/);
+
+  const healthy = {
+    transactions: { h24: { buys: 100, sells: 90, buyers: 80, sellers: 70 } },
+    reserve_in_usd: '50000',
+    base_token_price_usd: '1.00',
+  };
+  const ok = deadPoolCheck(healthy, 1.1);
+  assert.equal(ok.isDead, false);
+  assert.equal(ok.honeypotSuspect, false);
+  assert.equal(ok.warnings.length, 0);
+});
+
 test('edge cases: too few candles, empty input, unknown strategy', () => {
   assert.ok(runBacktest([], {}).error);
   assert.ok(runBacktest([FIXTURE[0]], {}).error);

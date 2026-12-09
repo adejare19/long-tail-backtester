@@ -4,7 +4,7 @@
  * Falls back to bundled demo data (demo-data.json, real API responses)
  * when the proxy has no key or is unreachable.
  */
-import { runBacktest, STRATEGIES, deadPoolCheck } from './backtest.mjs';
+import { runBacktest, STRATEGIES, deadPoolCheck, summarizeCohort } from './backtest.mjs';
 
 const $ = (id) => document.getElementById(id);
 
@@ -22,27 +22,28 @@ const state = {
   candles: [],
   result: null,
   holdResult: null,
-  deadResult: null,
+  grossResult: null,
+  cohort: null,
 };
 
 /* ---------- formatting ---------- */
 
 const fmtUsd = (n, digits = 2) => {
-  if (!Number.isFinite(n)) return '—';
+  if (!Number.isFinite(n)) return 'n/a';
   if (Math.abs(n) >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
   if (Math.abs(n) >= 1000) return `$${n.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
   return `$${n.toFixed(digits)}`;
 };
 
 const fmtPrice = (n) => {
-  if (!Number.isFinite(n)) return '—';
+  if (!Number.isFinite(n)) return 'n/a';
   if (n >= 100) return `$${n.toFixed(2)}`;
   if (n >= 1) return `$${n.toFixed(4)}`;
   return `$${n.toPrecision(3)}`;
 };
 
 const fmtPct = (n) => {
-  if (!Number.isFinite(n)) return '—';
+  if (!Number.isFinite(n)) return 'n/a';
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 };
 
@@ -56,8 +57,14 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({
 
 /* ---------- data access ---------- */
 
+// The proxy base. Empty means same-origin (the Node server serves the app
+// and the API together). A static deployment can point at a running proxy
+// by setting window.LONG_TAIL_API_BASE before app.js loads, for example:
+// <script>window.LONG_TAIL_API_BASE = 'https://long-tail-proxy.onrender.com';</script>
+const API_BASE = (window.LONG_TAIL_API_BASE || '').replace(/\/$/, '');
+
 async function api(path) {
-  const res = await fetch(path);
+  const res = await fetch(API_BASE + path);
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(body.error || `Request failed (${res.status}).`);
@@ -81,6 +88,7 @@ function trimPool(p) {
     volumeUsd: a.volume_usd || {},
     transactions: a.transactions || {},
     createdAt: a.pool_created_at,
+    baseToken: p.relationships?.base_token?.data?.id?.replace('solana_', '') || '',
   };
 }
 
@@ -95,6 +103,11 @@ async function loadDemoData() {
   state.demo = await res.json();
 }
 
+function hasDemoData(pool) {
+  if (!state.demo) return false;
+  return Object.values(state.demo.pools).some((p) => p.address === pool.address);
+}
+
 function poolIsDead(pool, high30d = 0) {
   return deadPoolCheck({
     transactions: pool.transactions,
@@ -102,6 +115,10 @@ function poolIsDead(pool, high30d = 0) {
     base_token_price_usd: String(pool.priceUsd),
   }, high30d);
 }
+
+// Robust high: the highest CLOSE in the window, never a stray tick high.
+// A single bad tick (like the $36.11 high on a $0.0001 token) must not
+// decide whether a pool is dead.
 
 /* ---------- pool list ---------- */
 
@@ -140,14 +157,17 @@ function renderPools() {
   list.innerHTML = pools.map((p) => {
     const dead = poolIsDead(p);
     const chg = Number(p.priceChange.h24 ?? 0);
+    const demoTag = state.mode === 'demo' && hasDemoData(p) ? '<span class="demo-tag">DEMO DATA</span>' : '';
     return `<button class="pool-row ${state.selected?.address === p.address ? 'selected' : ''}" data-address="${esc(p.address)}">
-      <span><span class="name">${esc(p.name)}</span>${dead.isDead ? '<span class="dead-badge">DEAD</span>' : ''}<br>
+      <span><span class="name">${esc(p.name)}</span>${dead.isDead ? '<span class="dead-badge">DEAD</span>' : ''}${demoTag}<br>
       <span class="sub">${esc(p.dex)} · reserve ${fmtUsd(p.reserveUsd, 0)} · 24h vol ${fmtUsd(Number(p.volumeUsd.h24 || 0), 0)}</span></span>
       <span class="num">${fmtPrice(p.priceUsd)}</span>
       <span class="num ${chg >= 0 ? 'pos' : 'neg'}">${fmtPct(chg)}</span>
     </button>`;
   }).join('') + (hidden > 0
     ? `<p class="muted">${hidden} dead pool${hidden === 1 ? '' : 's'} hidden. Turn on “Include dead pools” to see them.</p>`
+    : '') + (state.mode === 'demo'
+    ? '<p class="muted">Demo mode: only pools marked DEMO DATA have bundled candles. Pick any pool to see its live-listed details, but the backtest needs bundled candles or the live proxy.</p>'
     : '');
   list.querySelectorAll('.pool-row').forEach((row) => {
     row.addEventListener('click', () => selectPool(row.dataset.address));
@@ -160,7 +180,7 @@ async function selectPool(address) {
   state.selected = pool;
   state.result = null;
   state.holdResult = null;
-  state.deadResult = null;
+  state.grossResult = null;
   $('results').hidden = true;
   $('resultsEmpty').hidden = false;
   renderPools();
@@ -175,8 +195,15 @@ async function selectPool(address) {
       state.selectedDetail = trimPool(poolBody.data);
       state.dayCandles = trimCandles(dayBody);
     } else {
-      const key = Object.keys(state.demo.pools).find((k) => state.demo.pools[k].address === address)
-        || 'poppy';
+      // Demo mode: never show one pool's data under another pool's name.
+      // Only the bundled pools (Poppy, QRL, SOL/USDC) have demo candles.
+      const key = Object.keys(state.demo.pools).find((k) => state.demo.pools[k].address === address);
+      if (!key) {
+        state.selectedDetail = null;
+        state.dayCandles = [];
+        detail.innerHTML = `<p class="muted"><b>${esc(pool.name)}</b> has no bundled demo data. The demo bundle only covers Poppy, QRL and SOL/USDC (marked DEMO DATA in the list). Run the live proxy with a CoinGecko API key to backtest this pool.</p>`;
+        return;
+      }
       state.selectedDetail = state.demo.pools[key];
       state.dayCandles = state.demo.ohlcv[key].day.candles;
     }
@@ -189,11 +216,17 @@ async function selectPool(address) {
 
 function renderPoolDetail() {
   const p = state.selectedDetail;
+  if (!p) return;
+  // Robust high: highest CLOSE in the window, never a stray tick high.
   const high30d = state.dayCandles.length > 0
-    ? Math.max(...state.dayCandles.map((c) => c.h))
+    ? Math.max(...state.dayCandles.map((c) => c.c))
     : 0;
   const dead = poolIsDead(p, high30d);
   const chg = Number(p.priceChange.h24 ?? 0);
+  const tx24 = p.transactions?.h24 || {};
+  const created = p.createdAt ? new Date(p.createdAt) : null;
+  const ageDays = created ? Math.max(0, (Date.now() - created.getTime()) / 86400000) : null;
+  const mint = p.baseToken || '';
   $('poolDetail').innerHTML = `
     <h3>${esc(p.name)} ${dead.isDead ? '<span class="dead-badge">DEAD</span>' : ''}</h3>
     <div class="stat-grid">
@@ -203,9 +236,13 @@ function renderPoolDetail() {
       <div class="stat"><b>${fmtUsd(p.reserveUsd, 0)}</b><span>Reserve</span></div>
       <div class="stat"><b>${fmtUsd(p.fdvUsd, 0)}</b><span>FDV</span></div>
       <div class="stat"><b>${esc(p.dex)}</b><span>DEX</span></div>
+      <div class="stat"><b>${Number(tx24.buys || 0).toLocaleString('en-US')}</b><span>Buys, 24h</span></div>
+      <div class="stat"><b>${Number(tx24.sells || 0).toLocaleString('en-US')}</b><span>Sells, 24h</span></div>
     </div>
-    <p class="muted">Pool ${esc(p.address)} · created ${p.createdAt ? new Date(p.createdAt).toLocaleDateString() : 'unknown'}</p>
-    ${dead.isDead ? `<div class="dead-note"><b>This pool looks dead.</b><br>${dead.reasons.map(esc).join('<br>')}</div>` : ''}`;
+    <p class="muted">Pool ${esc(p.address)} · created ${created ? created.toLocaleDateString() : 'unknown'}${ageDays !== null ? ` (${ageDays < 1 ? 'less than a day' : `${ageDays.toFixed(1)} days`} ago)` : ''}${mint ? ` · token mint ${esc(mint)}` : ''}</p>
+    <p class="muted">Explore: <a href="https://solscan.io/account/${esc(p.address)}" target="_blank" rel="noopener">pool on Solscan</a>${mint ? ` · <a href="https://solscan.io/token/${esc(mint)}" target="_blank" rel="noopener">token on Solscan</a>` : ''}</p>
+    ${dead.isDead ? `<div class="dead-note"><b>This pool looks dead.</b><br>${dead.reasons.map(esc).join('<br>')}<br><span class="muted">Rule: no trades in 24h, reserve under $1,000, or price down 90%+ from its highest close. The high used is the highest close, not a stray tick.</span></div>` : ''}
+    ${dead.honeypotSuspect ? `<div class="honeypot-note"><b>Possible honeypot.</b><br>${dead.warnings.map(esc).join('<br>')}</div>` : ''}`;
 }
 
 /* ---------- strategy picker ---------- */
@@ -273,6 +310,8 @@ async function runBacktestUI() {
     };
     state.result = runBacktest(candles, opts);
     state.holdResult = runBacktest(candles, { ...opts, strategy: 'hold' });
+    // Gross result: same rule, no costs, so the judge can see what fees take.
+    state.grossResult = runBacktest(candles, { ...opts, feeRate: 0, slippageRate: 0 });
     if (state.result.error) throw new Error(state.result.error);
     renderResults();
   } catch (err) {
@@ -292,11 +331,18 @@ function metric(label, value, cls = '') {
 function renderResults() {
   const r = state.result;
   const h = state.holdResult;
+  const g = state.grossResult;
   $('resultsEmpty').hidden = true;
   $('results').hidden = false;
   const vsHold = r.totalReturnPct - h.totalReturnPct;
+  const windowStart = new Date(r.startTime * 1000).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const windowEnd = new Date(r.endTime * 1000).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const reserve = Number(state.selectedDetail?.reserveUsd || state.selected?.reserveUsd || 0);
+  const capital = Number($('capital').value);
+  const orderShare = reserve > 0 ? (capital / reserve) * 100 : 0;
   $('metrics').innerHTML =
     metric('Total return', fmtPct(r.totalReturnPct), r.totalReturnPct >= 0 ? 'pos' : 'neg') +
+    metric('Return before costs', fmtPct(g.totalReturnPct), g.totalReturnPct >= 0 ? 'pos' : 'neg') +
     metric('vs Buy and Hold', fmtPct(vsHold), vsHold >= 0 ? 'pos' : 'neg') +
     metric('Buy and Hold return', fmtPct(h.totalReturnPct), h.totalReturnPct >= 0 ? 'pos' : 'neg') +
     metric('End equity', fmtUsd(r.endEquity)) +
@@ -307,12 +353,32 @@ function renderResults() {
     metric('Slippage cost', fmtUsd(r.totalSlippage)) +
     metric('Candles tested', `${r.candles} (${$('timeframe').value})`);
 
+  const warnBox = $('warnings');
+  const warns = [...(r.warnings || [])];
+  if (r.candles < 30) {
+    warns.unshift(`Only ${r.candles} candles in this window. A result this small cannot support a verdict, whatever the return says.`);
+  }
+  if (orderShare > 1) {
+    warns.push(`Your ${fmtUsd(capital, 0)} order is ${orderShare.toFixed(1)}% of this pool's ${fmtUsd(reserve, 0)} reserve. In a real pool, price impact would push slippage far above the flat ${$('slippageRate').value}% assumed here.`);
+  }
+  warnBox.innerHTML = warns.length > 0
+    ? `<div class="warn-note"><b>Read this before trusting the return.</b><br>${warns.map(esc).join('<br>')}</div>`
+    : '';
+  $('assumptions').innerHTML = `<div class="assumptions-panel">
+    <b>Assumptions in force.</b>
+    Data: ${state.mode === 'live' ? 'LIVE from the CoinGecko Pro API' : 'DEMO, bundled CoinGecko snapshot'}.
+    Window: ${windowStart} to ${windowEnd} (${r.candles} ${$('timeframe').value} candles).
+    Execution: signal on close, fill at next open. Fee ${$('feeRate').value}% and slippage ${$('slippageRate').value}% on every fill.
+    Fee note: PumpSwap charges 1.25% on a fresh graduate, falling to 0.30% as market cap grows; Raydium 0.25%; non-canonical PumpSwap pools 0.30%. The defaults here assume a fresh PumpSwap graduate.
+    The flat slippage rate does not model price impact in thin pools.
+  </div>`;
+
   drawChart($('equityChart'), r.equityCurve.map((p) => ({ t: p.t, v: p.equity })), '#4ade80', 'US$');
   drawChart($('priceChart'), state.candles.map((c) => ({ t: c.t, v: c.c })), '#7dd3fc', 'US$');
 
   const tbody = document.querySelector('#tradesTable tbody');
   if (r.trades.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="7" class="muted">No trades. The rule never fired on this window, so the capital sat in cash.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">No trades. The rule never fired on this window, so the capital sat in cash. A no-trade result is not evidence for or against the rule.</td></tr>';
   } else {
     tbody.innerHTML = r.trades.map((t) => `
       <tr>
@@ -323,53 +389,114 @@ function renderResults() {
         <td class="${t.pnl >= 0 ? 'pos' : 'neg'}">${fmtPct(t.pnlPct)}</td>
       </tr>`).join('');
   }
-  renderDeadCompare();
+  renderCohortLab();
 }
 
-async function renderDeadCompare() {
-  const box = $('deadCompare');
-  box.innerHTML = `<h3>Survivorship bias check</h3>
-    <p>Run the same rule on a dead pool and compare. If the rule only looks good on pools that survived, the bias is doing the work.</p>
-    <button id="deadBtn">Compare with a dead pool</button>
-    <div id="deadOut"></div>`;
-  $('deadBtn').addEventListener('click', async () => {
-    const out = $('deadOut');
-    out.innerHTML = '<p class="muted">Finding a dead pool…</p>';
-    try {
-      let deadPool = null;
-      let candles = [];
-      if (state.mode === 'demo') {
-        deadPool = state.demo.pools.qrlDead;
-        candles = state.demo.ohlcv.qrlDead[$('timeframe').value].candles.slice(-Number($('candleLimit').value));
-        if (candles.length < 2) candles = state.demo.ohlcv.qrlDead.hour.candles; // too few day candles; fall back to hour
-      } else {
-        const candidates = state.pools.filter((p) => poolIsDead(p).isDead && p.address !== state.selected.address);
-        if (candidates.length === 0) throw new Error('No dead pool in the current list. Turn on “Include dead pools” and pick one directly.');
-        deadPool = candidates[0];
-        candles = await fetchCandles(deadPool.address, $('timeframe').value, Number($('candleLimit').value));
-      }
-      const opts = {
-        capital: Number($('capital').value),
-        feeRate: Number($('feeRate').value) / 100,
-        slippageRate: Number($('slippageRate').value) / 100,
-        strategy: state.strategy, ...state.strategyParams,
-      };
-      const dead = runBacktest(candles, opts);
-      if (dead.error) throw new Error(dead.error);
-      state.deadResult = dead;
-      const r = state.result;
-      const gap = r.totalReturnPct - dead.totalReturnPct;
-      out.innerHTML = `
-        <p><b>Same rule, dead pool ${esc(deadPool.name)}:</b>
-        ${fmtPct(dead.totalReturnPct)} over ${dead.candles} candles, ${dead.tradeCount} trade${dead.tradeCount === 1 ? '' : 's'},
-        max drawdown ${dead.maxDrawdownPct.toFixed(1)}%, end equity ${fmtUsd(dead.endEquity)}.</p>
-        <p class="bias-callout"><b>The gap is ${fmtPct(gap)}.</b>
-        Your pool returned ${fmtPct(r.totalReturnPct)}; the dead pool returned ${fmtPct(dead.totalReturnPct)} on the same rule.
-        ${gap > 20 ? 'Most of this strategy’s apparent edge comes from picking a pool that survived.' : 'The rule held up about as well on a dead pool as on your pick.'}</p>`;
-    } catch (err) {
-      out.innerHTML = `<p class="muted">Comparison failed: ${esc(err.message)}</p>`;
+/* ---------- cohort lab ---------- */
+
+async function loadCohortData() {
+  if (state.cohort) return state.cohort;
+  const res = await fetch('cohort-data.json');
+  if (!res.ok) throw new Error('Cohort data not available.');
+  state.cohort = await res.json();
+  return state.cohort;
+}
+
+function cohortSummaryHtml(s, label) {
+  const fmtMed = (v) => (v === null || v === undefined || !Number.isFinite(v) ? 'n/a' : fmtPct(v));
+  return `<p class="muted">${esc(label)}</p>
+    <div class="metrics">
+      ${metric('Pools in cohort', String(s.poolsConsidered))}
+      ${metric('Pools with data', String(s.poolsWithData))}
+      ${metric('Survivors', String(s.survivors))}
+      ${metric('Dead', String(s.dead))}
+      ${metric('Never traded', String(s.neverTraded ?? 0))}
+      ${metric('Insufficient data', String(s.insufficient))}
+      ${metric('Failure rate', s.failureRatePct === null ? 'n/a' : `${s.failureRatePct.toFixed(1)}%`)}
+      ${metric('Catastrophic losses (≤ -90%)', String(s.catastrophicLosses))}
+      ${metric('Median return, all pools', fmtMed(s.medianDipNetAll), (s.medianDipNetAll ?? 0) >= 0 ? 'pos' : 'neg')}
+      ${metric('Median return, survivors only', fmtMed(s.medianDipNetSurvivors), (s.medianDipNetSurvivors ?? 0) >= 0 ? 'pos' : 'neg')}
+      ${metric('Median return, dead only', fmtMed(s.medianDipNetDead), (s.medianDipNetDead ?? 0) >= 0 ? 'pos' : 'neg')}
+      ${metric('Median return before costs', fmtMed(s.medianDipGrossAll), (s.medianDipGrossAll ?? 0) >= 0 ? 'pos' : 'neg')}
+      ${metric('Median Buy and Hold, all', fmtMed(s.medianHoldNetAll), (s.medianHoldNetAll ?? 0) >= 0 ? 'pos' : 'neg')}
+      ${metric('Median max drawdown', s.medianDrawdownPct === null ? 'n/a' : `${s.medianDrawdownPct.toFixed(1)}%`, 'neg')}
+      ${metric('Drawdown range', s.minDrawdownPct === null ? 'n/a' : `${s.minDrawdownPct.toFixed(1)}% to ${s.maxDrawdownPct.toFixed(1)}%`)}
+      ${metric('Total trades', String(s.totalTrades))}
+    </div>
+    <p class="bias-callout"><b>${esc(s.verdict)}</b></p>`;
+}
+
+async function renderCohortLab() {
+  const box = $('cohortLab');
+  let cohort;
+  try {
+    cohort = await loadCohortData();
+  } catch (err) {
+    box.innerHTML = `<h3>Survivorship Bias Lab (cohort)</h3><p class="muted">Cohort data could not be loaded: ${esc(err.message)}</p>`;
+    return;
+  }
+  box.innerHTML = `
+    <h3>Survivorship Bias Lab (cohort)</h3>
+    <p>One survivor against one dead pool proves nothing. This lab runs the same rule on a whole cohort of pools created in the same window, dead or alive, and reports the median, not the best case.</p>
+    <p class="muted">Cohort: ${esc(cohort.sampleNote)} ${esc(cohort.observationWindow)} Fetched ${new Date(cohort.fetchedAt).toLocaleDateString()} from CoinGecko. ${esc(cohort.method)} Status is judged at the end of each pool's window: dead when reserve is under $1,000, the last close is down 90%+ from the highest close in the window, or the pool had no trades.</p>
+    <div id="cohortSummary">${cohortSummaryHtml(cohort.summary, `Bundled run: ${esc(cohort.strategy)} at ${(cohort.feeRate * 100).toFixed(2)}% fee and ${(cohort.slippageRate * 100).toFixed(1)}% slippage.`)}</div>
+    <button id="cohortBtn">Run the cohort with the current rule</button>
+    <div id="cohortOut"></div>`;
+  $('cohortBtn').addEventListener('click', () => runCohortLab(cohort));
+}
+
+function runCohortLab(cohort) {
+  const out = $('cohortOut');
+  const opts = {
+    capital: Number($('capital').value),
+    feeRate: Number($('feeRate').value) / 100,
+    slippageRate: Number($('slippageRate').value) / 100,
+    strategy: state.strategy, ...state.strategyParams,
+  };
+  const results = cohort.pools.map((p) => {
+    if ((p.status !== 'survivor' && p.status !== 'dead') || !p.candles || p.candles.length < 2) {
+      return { status: p.status === 'never-traded' ? 'never-traded' : 'insufficient', name: p.name, reason: p.reason || 'Not enough candles.' };
     }
+    const dip = runBacktest(p.candles, opts);
+    const hold = runBacktest(p.candles, { ...opts, strategy: 'hold' });
+    const gross = runBacktest(p.candles, { ...opts, feeRate: 0, slippageRate: 0 });
+    if (dip.error || hold.error || gross.error) {
+      return { status: 'insufficient', name: p.name, reason: dip.error || hold.error || gross.error };
+    }
+    return {
+      status: p.status,
+      name: p.name,
+      createdAt: p.createdAt,
+      honeypotSuspect: p.honeypotSuspect,
+      dip: {
+        totalReturnPct: dip.totalReturnPct, tradeCount: dip.tradeCount,
+        winRatePct: dip.winRatePct, maxDrawdownPct: dip.maxDrawdownPct,
+        endEquity: dip.endEquity, totalFees: dip.totalFees, totalSlippage: dip.totalSlippage,
+      },
+      dipGross: { totalReturnPct: gross.totalReturnPct },
+      hold: { totalReturnPct: hold.totalReturnPct, maxDrawdownPct: hold.maxDrawdownPct },
+    };
   });
+  const s = summarizeCohort(results);
+  const rows = results
+    .filter((r) => r.status !== 'insufficient')
+    .map((r) => `<tr>
+      <td>${esc(r.name)}${r.honeypotSuspect ? ' <span class="dead-badge">HONEYPOT?</span>' : ''}</td>
+      <td>${new Date(r.createdAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
+      <td>${r.status === 'dead' ? '<span class="dead-badge">DEAD</span>' : 'alive'}</td>
+      <td>${r.dip.tradeCount}</td>
+      <td class="${r.dip.totalReturnPct >= 0 ? 'pos' : 'neg'}">${fmtPct(r.dip.totalReturnPct)}</td>
+      <td class="${r.hold.totalReturnPct >= 0 ? 'pos' : 'neg'}">${fmtPct(r.hold.totalReturnPct)}</td>
+      <td>${r.dip.maxDrawdownPct.toFixed(1)}%</td>
+    </tr>`).join('');
+  const missing = results.filter((r) => r.status === 'insufficient' || r.status === 'never-traded');
+  out.innerHTML = `
+    ${cohortSummaryHtml(s, `Your run: ${esc(STRATEGIES[state.strategy].name)} at ${opts.feeRate * 100}% fee and ${opts.slippageRate * 100}% slippage, on each pool's first 24 hours.`)}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Pool</th><th>Created</th><th>Status</th><th>Trades</th><th>Return</th><th>Hold return</th><th>Max drawdown</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="7" class="muted">No pool had enough data to run.</td></tr>'}</tbody>
+    </table></div>
+    ${missing.length > 0 ? `<p class="muted">Insufficient data, shown, not hidden (${missing.length}): ${missing.map((r) => `${esc(r.name)} (${esc(r.reason)})`).join('; ')}</p>` : ''}`;
 }
 
 /* ---------- charts ---------- */
@@ -428,6 +555,51 @@ function drawChart(canvas, points, color, unit) {
 
 /* ---------- wallet view ---------- */
 
+// Read-only wallet lookup, rebuilt on the public Solana RPC. The old
+// CoinGecko wallets endpoint is Enterprise-only and 404s for empty wallets,
+// so it is gone. Balances come from Solana itself; prices come from
+// CoinGecko (through the proxy in live mode, from the public API in demo
+// mode). If a price is unknown the balance still shows, with no value.
+const SOLANA_RPC = 'https://api.mainnet-beta.solana.com';
+const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const WSOL_MINT = 'So11111111111111111111111111111111111111112';
+
+async function rpcCall(method, params) {
+  const res = await fetch(SOLANA_RPC, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body.error) throw new Error(body.error?.message || `Solana RPC failed (${res.status}).`);
+  return body.result;
+}
+
+async function fetchPrices(mints) {
+  // Returns { mint: usdPrice }. A failed price lookup returns {}, so the
+  // caller shows balances without values instead of failing the lookup.
+  if (mints.length === 0) return {};
+  try {
+    if (state.mode === 'live') {
+      const out = {};
+      for (const mint of mints) {
+        const body = await api(`/api/token-price/${mint}`);
+        if (body[mint]?.usd) out[mint] = body[mint].usd;
+      }
+      return out;
+    }
+    const url = `https://api.coingecko.com/api/v3/simple/token_price/solana?contract_addresses=${mints.join(',')}&vs_currencies=usd`;
+    const res = await fetch(url);
+    if (!res.ok) return {};
+    const body = await res.json();
+    const out = {};
+    for (const [mint, v] of Object.entries(body)) if (v.usd) out[mint] = v.usd;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 async function lookupWallet() {
   const addr = $('walletInput').value.trim();
   const out = $('walletResult');
@@ -435,30 +607,37 @@ async function lookupWallet() {
     out.innerHTML = '<p class="muted">That does not look like a Solana address (32 to 44 base58 characters).</p>';
     return;
   }
-  out.innerHTML = '<p class="muted">Looking up…</p>';
+  out.innerHTML = '<p class="muted">Looking up on Solana…</p>';
   try {
-    if (state.mode !== 'live') {
-      out.innerHTML = '<p class="muted">Wallet lookup needs the live proxy. Run the server with a CoinGecko API key, or deploy it, then try again.</p>';
-      return;
-    }
-    const body = await api(`/api/wallet/${addr}`);
-    const rows = (body.data || []).map((t) => {
-      const a = t.attributes;
-      return `<tr><td>${esc(a.name || t.id)}</td><td>${esc(a.symbol || '')}</td><td>${Number(a.balance || 0).toLocaleString()}</td><td>${fmtUsd(Number(a.value_usd || 0))}</td></tr>`;
+    const [solLamports, tokenAccounts] = await Promise.all([
+      rpcCall('getBalance', [addr]),
+      rpcCall('getTokenAccountsByOwner', [addr, { programId: TOKEN_PROGRAM }, { encoding: 'jsonParsed' }]),
+    ]);
+    const tokens = (tokenAccounts.value || []).map((acc) => {
+      const info = acc.account.data.parsed.info;
+      return {
+        mint: info.mint,
+        amount: Number(info.tokenAmount.uiAmount || 0),
+        decimals: info.tokenAmount.decimals,
+      };
+    }).filter((t) => t.amount > 0);
+    const mints = [...new Set([WSOL_MINT, ...tokens.map((t) => t.mint)])];
+    const prices = await fetchPrices(mints);
+    const sol = solLamports / 1e9;
+    const solValue = prices[WSOL_MINT] ? sol * prices[WSOL_MINT] : null;
+    const rows = tokens.map((t) => {
+      const value = prices[t.mint] ? t.amount * prices[t.mint] : null;
+      return `<tr><td><a href="https://solscan.io/token/${esc(t.mint)}" target="_blank" rel="noopener">${esc(t.mint.slice(0, 8))}…${esc(t.mint.slice(-4))}</a></td><td>${t.amount.toLocaleString('en-US', { maximumFractionDigits: 4 })}</td><td>${value === null ? 'price unknown' : fmtUsd(value)}</td></tr>`;
     }).join('');
-    if (!rows) {
-      out.innerHTML = '<p class="muted">No token balances returned for this address.</p>';
-      return;
-    }
-    out.innerHTML = `<div class="table-wrap"><table>
-      <thead><tr><th>Token</th><th>Symbol</th><th>Balance</th><th>Value</th></tr></thead>
-      <tbody>${rows}</tbody></table></div>`;
+    out.innerHTML = `
+      <p>SOL balance: <b>${sol.toLocaleString('en-US', { maximumFractionDigits: 4 })} SOL</b>${solValue === null ? ' (price unknown)' : ` (${fmtUsd(solValue)})`} · source: Solana RPC, prices: CoinGecko.</p>
+      ${tokens.length === 0
+        ? '<p class="muted">No SPL token balances on this address.</p>'
+        : `<div class="table-wrap"><table>
+          <thead><tr><th>Token (mint)</th><th>Balance</th><th>Value</th></tr></thead>
+          <tbody>${rows}</tbody></table></div>`}`;
   } catch (err) {
-    if (err.status === 404) {
-      out.innerHTML = '<p class="muted">No token balances found for this address. It may be empty, or CoinGecko may not track it.</p>';
-    } else {
-      out.innerHTML = `<p class="muted">Lookup failed: ${esc(err.message)}</p>`;
-    }
+    out.innerHTML = `<p class="muted">Lookup failed: ${esc(err.message)} The Solana RPC may be busy; try again in a moment.</p>`;
   }
 }
 
@@ -474,10 +653,10 @@ async function init() {
   }
   if (state.mode === 'demo') {
     await loadDemoData();
-    $('modeBadge').textContent = `Demo data · fetched ${new Date(state.demo.fetchedAt).toLocaleDateString()} from CoinGecko`;
+    $('modeBadge').textContent = `DEMO data · bundled CoinGecko snapshot from ${new Date(state.demo.fetchedAt).toLocaleDateString()}, not live prices`;
     $('modeBadge').classList.add('demo');
   } else {
-    $('modeBadge').textContent = 'Live data · CoinGecko Pro API';
+    $('modeBadge').textContent = 'LIVE data · CoinGecko Pro API via the proxy';
     $('modeBadge').classList.add('live');
   }
   document.querySelectorAll('.tab').forEach((tab) => {
@@ -521,6 +700,8 @@ async function init() {
   // Pre-select the first pool so the page is usable in one click.
   const first = visiblePools()[0];
   if (first) selectPool(first.address);
+  // The cohort lab stands on its own: show it even before any backtest.
+  renderCohortLab();
 }
 
 init();

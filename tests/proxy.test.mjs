@@ -89,6 +89,23 @@ test('OHLCV route maps timeframe and limit, and rejects bad pool addresses', asy
   });
 });
 
+test('token-price route maps a mint to the simple price endpoint', async () => {
+  await withProxy({ COINGECKO_API_KEY: 'k' }, async (port, seen) => {
+    const mint = '6SjiDj8z9BrMdUCiYAYbJ4pqGM2ofpgWpKd8fuTG1qu8';
+    const r = await get(port, `/api/token-price/${mint}`);
+    assert.equal(r.status, 200);
+    assert.equal(seen[0].url, `/api/v3/simple/token_price/solana?contract_addresses=${mint}&vs_currencies=usd`);
+  });
+});
+
+test('the old wallet route is gone (it pointed at an Enterprise-only endpoint)', async () => {
+  await withProxy({ COINGECKO_API_KEY: 'k' }, async (port, seen) => {
+    const r = await get(port, '/api/wallet/8czoP6soutRWyhGRCGHVtsZGnfCxrN9w2qoq9fUbnsVf');
+    assert.equal(r.status, 404);
+    assert.equal(seen.length, 0);
+  });
+});
+
 test('unknown API routes are rejected, not proxied', async () => {
   await withProxy({ COINGECKO_API_KEY: 'k' }, async (port, seen) => {
     const r = await get(port, '/api/v3/simple/price?ids=solana');

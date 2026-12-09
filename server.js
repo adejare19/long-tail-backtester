@@ -7,9 +7,9 @@
  *   so the key never ships to the browser.
  *
  * The key comes from the COINGECKO_API_KEY environment variable. Set it on
- * your host (Render, Railway, Fly.io, or a local .env file loaded by your
- * process manager). Never commit a key. Without a key the API routes answer
- * 503 and the front end falls back to its bundled demo data.
+ * your host (Render, Railway, Fly.io) or put it in a local .env file, which
+ * the server loads itself on startup. Never commit a key. Without a key the
+ * API routes answer 503 and the front end falls back to its bundled demo data.
  *
  * Run:  COINGECKO_API_KEY=xxx node server.js   (or: node server.js for demo-only mode)
  * Env:  PORT (default 3000), COINGECKO_API_KEY, COINGECKO_BASE_URL (tests only)
@@ -17,7 +17,11 @@
 import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { join, extname, normalize } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// Load .env when present (Node 20.6+). Never overrides variables that are
+// already set, and never throws when there is no .env file.
+try { process.loadEnvFile(); } catch { /* no .env file, use the environment as-is */ }
 
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = join(fileURLToPath(import.meta.url), '..', 'public');
@@ -55,7 +59,7 @@ function isAllowedPath(pathname) {
     /^\/api\/pool\/[A-Za-z0-9]{32,44}$/.test(pathname) ||
     /^\/api\/ohlcv\/[A-Za-z0-9]{32,44}$/.test(pathname) ||
     /^\/api\/token-pools\/[A-Za-z0-9]{32,44}$/.test(pathname) ||
-    /^\/api\/wallet\/[A-Za-z0-9]{32,44}$/.test(pathname)
+    /^\/api\/token-price\/[A-Za-z0-9]{32,44}$/.test(pathname)
   );
 }
 
@@ -84,8 +88,8 @@ function upstreamFor(pathname, search) {
   }
   const tokenMatch = pathname.match(/^\/api\/token-pools\/([A-Za-z0-9]{32,44})$/);
   if (tokenMatch) return `/api/v3/onchain/networks/solana/tokens/${tokenMatch[1]}/pools`;
-  const walletMatch = pathname.match(/^\/api\/wallet\/([A-Za-z0-9]{32,44})$/);
-  if (walletMatch) return `/api/v3/onchain/networks/solana/wallets/${walletMatch[1]}`;
+  const walletMatch = pathname.match(/^\/api\/token-price\/([A-Za-z0-9]{32,44})$/);
+  if (walletMatch) return `/api/v3/simple/token_price/solana?contract_addresses=${walletMatch[1]}&vs_currencies=usd`;
   return null;
 }
 
@@ -187,7 +191,7 @@ export function createServer() {
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const server = createServer();
   server.listen(PORT, () => {
     console.log(`Long Tail backtester on http://localhost:${PORT} (${apiKey() ? 'live CoinGecko' : 'demo-only, no API key'})`);

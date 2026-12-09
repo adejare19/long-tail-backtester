@@ -1,3 +1,5 @@
 node_modules/
 .env
 .DS_Store
+demo/cohort-raw.json
+long-tail-demo.zip
