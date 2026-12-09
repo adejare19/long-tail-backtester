@@ -18,8 +18,14 @@
  * - Status is judged at the end of the window: dead when reserve is under
  *   $1,000, or the last close is down 90% or more from the highest CLOSE in
  *   the window (robust high, not a stray tick), or the pool had no trades.
+ *   A missing reserve or missing transaction data is unknown, never $0:
+ *   it cannot trigger the dead rule and it is not counted near-dead.
  * - Honeypot suspicion (many buyers, almost no sellers) is flagged separately.
- * - The verdict is refused when fewer than 10 pools have data or the cohort
+ * - Pools without enough price data are reported in three buckets with
+ *   denominators (near-dead by reserve, reserve $1,000 or more, reserve
+ *   not reported), not folded into a single failure rate.
+ * - The verdict is refused when fewer than 10 pools have data, when either
+ *   group (survivors or dead) has fewer than 3 pools, or when the cohort
  *   made zero trades in total.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -35,20 +41,28 @@ const INTERVAL_SECONDS = { minute: 60, hour: 3600, day: 86400 };
 
 function classify(pool, candles) {
   const tx24 = pool.transactions?.h24 || {};
-  const buys = tx24.buys ?? 0;
-  const sells = tx24.sells ?? 0;
+  const buysKnown = tx24.buys !== undefined && tx24.buys !== null;
+  const sellsKnown = tx24.sells !== undefined && tx24.sells !== null;
+  const buys = buysKnown ? Number(tx24.buys) : null;
+  const sells = sellsKnown ? Number(tx24.sells) : null;
   const buyers = tx24.buyers ?? 0;
   const sellers = tx24.sellers ?? 0;
-  const reserve = Number(pool.reserveUsd ?? 0);
+  // A missing reserve is unknown, never $0: it must not trigger the
+  // under-$1,000 leg and must not be counted toward the near-dead bucket.
+  const reserveKnown = pool.reserveUsd !== undefined && pool.reserveUsd !== null && pool.reserveUsd !== '';
+  const reserve = reserveKnown ? Number(pool.reserveUsd) : null;
   const closes = candles.map((c) => c.c);
   const robustHigh = Math.max(...closes);
   const lastClose = closes[closes.length - 1];
   const reasons = [];
-  if (reserve < 1000) reasons.push(`Reserve $${reserve.toFixed(0)}, under $1,000.`);
+  if (reserveKnown && reserve < 1000) reasons.push(`Reserve $${reserve.toFixed(0)}, under $1,000.`);
   if (robustHigh > 0 && lastClose <= robustHigh * 0.1) {
     reasons.push(`Down ${((1 - lastClose / robustHigh) * 100).toFixed(1)}% from its highest close in the window.`);
   }
-  if (buys + sells === 0) reasons.push('No trades recorded.');
+  // Only a reported zero counts as no trades. Missing transaction data
+  // never reaches this function (main() labels it insufficient first),
+  // but the guard stays so a missing count can never read as a death.
+  if (buysKnown && sellsKnown && buys + sells === 0) reasons.push('No trades recorded.');
   const honeypotSuspect = buyers >= 20 && sellers <= buyers * 0.05;
   return {
     status: reasons.length > 0 ? 'dead' : 'survivor',
@@ -80,8 +94,10 @@ function main() {
       name: pool.name,
       dex: pool.dex,
       createdAt: pool.createdAt,
-      reserveUsd: Number(pool.reserveUsd ?? 0),
-      priceUsd: Number(pool.priceUsd ?? 0),
+      // Keep a missing reserve as null, never 0: a missing reserve is
+      // unknown, and the summary buckets rely on telling the two apart.
+      reserveUsd: pool.reserveUsd === undefined || pool.reserveUsd === null || pool.reserveUsd === '' ? null : Number(pool.reserveUsd),
+      priceUsd: pool.priceUsd === undefined || pool.priceUsd === null || pool.priceUsd === '' ? null : Number(pool.priceUsd),
       baseToken: pool.baseToken || '',
       candles,
     };
@@ -90,6 +106,13 @@ function main() {
       return { ...base, status: 'insufficient', reason: `OHLCV fetch failed: ${pool.ohlcvError}` };
     }
     const tx24 = pool.transactions?.h24 || {};
+    const buysKnown = tx24.buys !== undefined && tx24.buys !== null;
+    const sellsKnown = tx24.sells !== undefined && tx24.sells !== null;
+    if (!buysKnown || !sellsKnown) {
+      // Transaction data missing is insufficient data, not proof the pool
+      // never traded. Only a reported zero counts as never traded.
+      return { ...base, candles: [], status: 'insufficient', reason: 'Transaction data missing: cannot tell whether the pool traded.' };
+    }
     if ((tx24.buys ?? 0) + (tx24.sells ?? 0) === 0) {
       // No price series to backtest, so the candles are dropped from the
       // bundled file to keep it small; the pool stays listed with its reason.
@@ -137,7 +160,8 @@ function main() {
     windowStart: raw.windowStart,
     windowEnd: raw.windowEnd,
     observationWindow: 'Each pool’s first 5 hours after creation, minute candles. Same age window for every pool.',
-    method: raw.method,
+    method: `${raw.method} A pool needed 30 or more minute candles in its first 5 hours to qualify, so only the most active pools were backtested; that is itself a selection effect. CoinGecko omits minutes with no trades, so few candles means few trading minutes; this does not prove the pools did not trade.`,
+    limitations: 'Only the most active pools had enough price history to backtest. Pools without enough price data are reported in three buckets (near-dead by reserve under $1,000, reserve $1,000 or more, reserve not reported) instead of a single failure rate.',
     sampleNote: raw.inWindowTotal && raw.inWindowTotal > raw.inWindowFound
       ? `Systematic sample of ${raw.sampled} traded pools from ${raw.inWindowFound} traded pools found in the window (of ${raw.inWindowTotal} pools created in the window; the rest never traded).`
       : `Systematic sample of ${raw.sampled} pools from ${raw.inWindowFound} pools created in the window. Every pool in the window had at least one trade recorded.`,

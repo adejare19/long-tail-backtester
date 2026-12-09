@@ -6,7 +6,7 @@ Method (no survival filter):
   before the window start. The feed lists pools by creation time, newest first,
   so pools enter the cohort by creation date alone, whether they survived or not.
 - Take a systematic sample (every Nth pool in creation order) to reach about
-  40 pools. Creation order has nothing to do with survival, so the sample is
+  1,200 pools. Creation order has nothing to do with survival, so the sample is
   unbiased with respect to the outcome being studied.
 - For each sampled pool, fetch OHLCV candles (timeframe given by
   --timeframe). The backtest window is each pool's first hours after
@@ -18,16 +18,34 @@ Caveats, stated honestly in the output file:
   cohort is a sample of the window, not an exhaustive census.
 - Pools with no OHLCV response are kept and labelled insufficient data, not dropped.
 
-Run: python3 scripts/build-cohort-data.py --window-start 2026-12-08T00:00:00Z --window-end 2026-12-08T01:00:00Z --start-page 2600 --timeframe hour
+Needs only a CoinGecko Pro API key in the environment: COINGECKO_API_KEY.
+No key is read from any other place and none is written anywhere.
+
+Run: python3 scripts/build-cohort-data.py --window-start 2026-12-08T20:00:00Z --window-end 2026-12-08T21:00:00Z --timeframe minute --target 1200 --traded-only
+  (add --start-page N to jump straight to an old window instead of paging from the top)
 Writes: demo/cohort-raw.json (raw fetch, for reproducibility; not shipped).
 """
 import argparse
 import json
-import sys
+import os
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 
-sys.path.insert(0, "/home/hatch/workspace/custom-connectors/custom.coingecko/bin")
-from coingecko import call  # noqa: E402
+API_BASE = "https://pro-api.coingecko.com"
+
+
+def call(path, params=None):
+    """One CoinGecko Pro API read. Key comes only from COINGECKO_API_KEY."""
+    key = os.environ.get("COINGECKO_API_KEY")
+    if not key:
+        raise SystemExit("Set COINGECKO_API_KEY in the environment (CoinGecko Pro API key).")
+    url = API_BASE + path
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"x-cg-pro-api-key": key, "accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.load(resp)
 
 MAX_PAGES = 400
 
@@ -38,12 +56,12 @@ def parse_ts(s):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--window-start", default="2026-12-09T00:00:00Z")
-    ap.add_argument("--window-end", default="2026-12-09T01:00:00Z")
+    ap.add_argument("--window-start", default="2026-12-08T20:00:00Z")
+    ap.add_argument("--window-end", default="2026-12-08T21:00:00Z")
     ap.add_argument("--start-page", type=int, default=1,
                     help="First new_pools page to fetch (use to jump straight to an old window).")
     ap.add_argument("--timeframe", default="minute", choices=["minute", "hour", "day"])
-    ap.add_argument("--target", type=int, default=40)
+    ap.add_argument("--target", type=int, default=1200)
     ap.add_argument("--traded-only", action="store_true",
                     help="Sample only pools with at least one buy or sell recorded.")
     ap.add_argument("--out", default="demo/cohort-raw.json")

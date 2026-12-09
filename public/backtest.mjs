@@ -308,16 +308,27 @@ export function median(values) {
 }
 
 const MIN_POOLS_FOR_VERDICT = 10;
+// A survivor-versus-dead comparison needs a minimum in each group, not
+// just in total. A cohort of 12 dead pools and no survivors has plenty of
+// pools but nothing to compare against, and the survivor median is null.
+const MIN_GROUP_FOR_VERDICT = 3;
 
 /**
  * Summarize a cohort of per-pool backtest results.
  * Each result: { status: 'survivor' | 'dead' | 'insufficient' | 'never-traded',
+ *   reserveUsd (for pools without data; null when the reserve was not reported),
  *   dip: { totalReturnPct, tradeCount, maxDrawdownPct },
  *   dipGross: { totalReturnPct }, hold: { totalReturnPct } }.
- * The failure rate counts dead pools and never-traded pools out of the whole
- * sampled cohort. The verdict is refused when fewer than 10 pools have data
- * or the cohort made no trades in total. Medians are used throughout: one
- * lucky pool must not carry the headline number.
+ * The cohort is reported as three buckets, each with its denominator:
+ * backtested pools (with confirmed dead and survivor shares among them),
+ * pools without enough price data that are near-dead by reserve (reserve
+ * under $1,000, the project's own dead-pool threshold), and pools without
+ * enough price data whose reserve was not reported (unknown). There is no
+ * single headline failure rate: most pools are unclassified, so any rate
+ * without its denominator misleads. The verdict is refused when fewer
+ * than 10 pools have data, when either group has fewer than 3 pools, or
+ * when the cohort made no trades in total. Medians are used throughout:
+ * one lucky pool must not carry the headline number.
  */
 export function summarizeCohort(results) {
   const withData = results.filter((r) => r.status !== 'insufficient' && r.status !== 'never-traded');
@@ -329,7 +340,35 @@ export function summarizeCohort(results) {
   const catastrophic = withData.filter((r) => (r.dip?.totalReturnPct ?? 0) <= -90).length;
   const drawdowns = withData.map((r) => r.dip.maxDrawdownPct);
 
-  const verdictRefused = withData.length < MIN_POOLS_FOR_VERDICT || totalTrades === 0;
+  // Near-dead by reserve counts only pools without enough price data whose
+  // reserve was actually reported. A missing reserve is unknown, never $0.
+  const reserveOf = (r) => (r.reserveUsd === undefined || r.reserveUsd === null || r.reserveUsd === '' ? null : Number(r.reserveUsd));
+  const nearDeadByReserve = insufficient.filter((r) => {
+    const reserve = reserveOf(r);
+    return reserve !== null && Number.isFinite(reserve) && reserve < 1000;
+  }).length;
+  const nearDeadByReserveUnder100 = insufficient.filter((r) => {
+    const reserve = reserveOf(r);
+    return reserve !== null && Number.isFinite(reserve) && reserve < 100;
+  }).length;
+  const unknownInsufficient = insufficient.filter((r) => {
+    const reserve = reserveOf(r);
+    return reserve === null || !Number.isFinite(reserve);
+  }).length;
+
+  // The refusal reason names the short group, so a refused verdict says
+  // what is missing instead of just saying no.
+  let refusalReason = null;
+  if (withData.length < MIN_POOLS_FOR_VERDICT) {
+    refusalReason = `only ${withData.length} pools had enough price data (need ${MIN_POOLS_FOR_VERDICT})`;
+  } else if (totalTrades === 0) {
+    refusalReason = 'the rule made no trades at all';
+  } else if (survivors.length < MIN_GROUP_FOR_VERDICT) {
+    refusalReason = `only ${survivors.length} survivor${survivors.length === 1 ? '' : 's'} to compare against the dead pools (need ${MIN_GROUP_FOR_VERDICT})`;
+  } else if (dead.length < MIN_GROUP_FOR_VERDICT) {
+    refusalReason = `only ${dead.length} dead pool${dead.length === 1 ? '' : 's'} to compare against the survivors (need ${MIN_GROUP_FOR_VERDICT})`;
+  }
+  const verdictRefused = refusalReason !== null;
   const medianAll = median(withData.map((r) => r.dip.totalReturnPct));
   const medianSurvivors = median(survivors.map((r) => r.dip.totalReturnPct));
   const medianDead = median(dead.map((r) => r.dip.totalReturnPct));
@@ -339,10 +378,10 @@ export function summarizeCohort(results) {
 
   let verdict = null;
   if (verdictRefused) {
-    verdict = 'Insufficient data: no verdict. Fewer than 10 pools had enough candles, or the rule made no trades at all.';
+    verdict = `Insufficient data: no verdict. ${refusalReason}.`;
   } else {
     const gap = medianSurvivors - medianAll;
-    const coverage = `${withData.length} of ${results.length} sampled pools had enough price data to backtest; ${insufficient.length + neverTraded.length} had too little data to judge.`;
+    const coverage = `${withData.length} of ${results.length} sampled pools had enough price data to backtest; ${insufficient.length} had too little data to judge, of which ${nearDeadByReserve} had reserves under $1,000 and ${unknownInsufficient} had no reserve data at all.`;
     verdict = gap > 10
       ? `Testing on survivors only overstates this rule by about ${gap.toFixed(1)} points: median ${medianSurvivors.toFixed(1)}% on survivors against ${medianAll.toFixed(1)}% across the pools with data. ${coverage}`
       : `The rule held up about as well across the pools with data (median ${medianAll.toFixed(1)}%) as on survivors only (median ${medianSurvivors.toFixed(1)}%). ${coverage}`;
@@ -355,9 +394,17 @@ export function summarizeCohort(results) {
     dead: dead.length,
     insufficient: insufficient.length,
     neverTraded: neverTraded.length,
-    // Failure rate counts every pool that failed, dead or stillborn, out of
-    // the whole sampled cohort, not just the pools with price data.
-    failureRatePct: results.length > 0 ? ((dead.length + neverTraded.length) / results.length) * 100 : null,
+    // Three buckets, each with its denominator. No single headline rate:
+    // most pools are unclassified, so a rate without its denominator
+    // misleads. Confirmed dead and survivors are shares of the pools
+    // with data only; near-dead by reserve is a share of the pools
+    // without enough price data.
+    nearDeadByReserve,
+    nearDeadByReserveUnder100,
+    unknownInsufficient,
+    confirmedDeadAmongEvaluablePct: withData.length > 0 ? (dead.length / withData.length) * 100 : null,
+    survivorsAmongEvaluablePct: withData.length > 0 ? (survivors.length / withData.length) * 100 : null,
+    insufficientSharePct: results.length > 0 ? (insufficient.length / results.length) * 100 : null,
     catastrophicLosses: catastrophic,
     totalTrades,
     medianDipNetAll: medianAll,
@@ -384,36 +431,66 @@ export function summarizeCohort(results) {
  * decide the verdict on its own. The rule and the inputs are returned so
  * the UI can show its working.
  *
+ * Missing data is unknown, never dead. A leg whose input was not reported
+ * cannot be checked, so it cannot prove anything. A pool is unknown when
+ * no leg proves it dead and at least one leg could not be checked. A pool
+ * with a confirmed dead leg is dead even if another leg's data is missing:
+ * one proven leg is enough. Explicit zero counts as a confirmed value, so
+ * a pool that reports zero trades or a zero reserve is dead, while a pool
+ * that reports nothing at all is unknown.
+ *
  * Separately, a pool is flagged as a suspected honeypot when far more
  * buyers than sellers appear in 24h (many people bought, almost nobody
  * could sell). That is a warning, not a death verdict: the assumed exit
  * in a backtest may be impossible.
  */
 export function deadPoolCheck(poolAttrs, high30d) {
-  const reasons = [];
-  const warnings = [];
+  const deathReasons = [];
+  const unknownReasons = [];
   const tx24 = poolAttrs?.transactions?.h24;
-  const buys24 = tx24?.buys ?? 0;
-  const sells24 = tx24?.sells ?? 0;
-  const buyers24 = tx24?.buyers ?? 0;
-  const sellers24 = tx24?.sellers ?? 0;
-  const reserve = Number(poolAttrs?.reserve_in_usd ?? 0);
-  const price = Number(poolAttrs?.base_token_price_usd ?? 0);
+  const buysKnown = tx24?.buys !== undefined && tx24?.buys !== null;
+  const sellsKnown = tx24?.sells !== undefined && tx24?.sells !== null;
+  const buys24 = buysKnown ? Number(tx24.buys) : null;
+  const sells24 = sellsKnown ? Number(tx24.sells) : null;
+  const buyers24 = tx24?.buyers !== undefined && tx24?.buyers !== null ? Number(tx24.buyers) : null;
+  const sellers24 = tx24?.sellers !== undefined && tx24?.sellers !== null ? Number(tx24.sellers) : null;
+  const reserveKnown = poolAttrs?.reserve_in_usd !== undefined && poolAttrs?.reserve_in_usd !== null && poolAttrs?.reserve_in_usd !== '' && Number.isFinite(Number(poolAttrs.reserve_in_usd));
+  const reserve = reserveKnown ? Number(poolAttrs.reserve_in_usd) : null;
+  const priceKnown = poolAttrs?.base_token_price_usd !== undefined && poolAttrs?.base_token_price_usd !== null && poolAttrs?.base_token_price_usd !== '' && Number.isFinite(Number(poolAttrs.base_token_price_usd));
+  const price = priceKnown ? Number(poolAttrs.base_token_price_usd) : null;
 
-  if (buys24 + sells24 === 0) reasons.push('No trades in the last 24 hours.');
-  if (reserve < 1000) reasons.push(`Reserve is $${reserve.toFixed(2)}, under $1,000.`);
-  if (high30d > 0 && price > 0 && price <= high30d * 0.1) {
-    reasons.push(`Price is down ${((1 - price / high30d) * 100).toFixed(1)}% from its highest close.`);
+  if (buysKnown && sellsKnown) {
+    if (buys24 + sells24 === 0) deathReasons.push('No trades in the last 24 hours.');
+  } else {
+    unknownReasons.push('Transaction data missing: cannot tell whether the pool traded in the last 24 hours.');
+  }
+  if (reserveKnown) {
+    if (reserve < 1000) deathReasons.push(`Reserve is $${reserve.toFixed(2)}, under $1,000.`);
+  } else {
+    unknownReasons.push('Reserve data missing: cannot check the reserve rule.');
+  }
+  if (priceKnown) {
+    if (high30d > 0 && price > 0 && price <= high30d * 0.1) {
+      deathReasons.push(`Price is down ${((1 - price / high30d) * 100).toFixed(1)}% from its highest close.`);
+    }
+  } else {
+    unknownReasons.push('Price data missing: cannot check the 90% collapse rule.');
   }
   // Honeypot suspicion: lots of buyers, almost no sellers. QRL is the
-  // demo example: 2,022 buyers against 15 sellers in 24h.
-  const honeypotSuspect = buyers24 >= 20 && sellers24 <= buyers24 * 0.05;
+  // demo example: 2,022 buyers against 15 sellers in 24h. It needs both
+  // counts reported; missing counts are not treated as zero sellers.
+  const honeypotSuspect = buyers24 !== null && sellers24 !== null && buyers24 >= 20 && sellers24 <= buyers24 * 0.05;
+  const warnings = [];
   if (honeypotSuspect) {
     warnings.push(`${buyers24.toLocaleString('en-US')} buyers but only ${sellers24.toLocaleString('en-US')} sellers in 24h. Almost nobody got out, so the exit this backtest assumes may be impossible. Possible honeypot.`);
   }
+  const isDead = deathReasons.length > 0;
+  const unknown = !isDead && unknownReasons.length > 0;
   return {
-    isDead: reasons.length > 0,
-    reasons,
+    isDead,
+    unknown,
+    reasons: deathReasons,
+    unknownReasons,
     honeypotSuspect,
     warnings,
     inputs: { buys24, sells24, buyers24, sellers24, reserve, price, high30d },

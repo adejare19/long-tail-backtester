@@ -88,6 +88,10 @@ button.primary:disabled { opacity: 0.5; cursor: wait; }
   display: inline-block; background: #3a1515; color: var(--danger);
   border-radius: 4px; padding: 1px 6px; font-size: 12px; font-weight: 700; margin-left: 6px;
 }
+.unknown-badge {
+  display: inline-block; background: #1c2433; color: #9db4d4;
+  border-radius: 4px; padding: 1px 6px; font-size: 12px; font-weight: 700; margin-left: 6px;
+}
 
 .pool-detail { margin-top: 14px; background: #0f1115; border: 1px solid var(--card-border); border-radius: 8px; padding: 14px; }
 .pool-detail h3 { margin: 0 0 8px; }
@@ -95,6 +99,7 @@ button.primary:disabled { opacity: 0.5; cursor: wait; }
 .stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
 .stat span { color: var(--muted); font-size: 13px; }
 .dead-note { margin-top: 10px; padding: 10px; border: 1px solid var(--warn); border-radius: 8px; background: #2a2111; font-size: 14px; }
+.unknown-note { margin-top: 10px; padding: 10px; border: 1px solid #33507a; border-radius: 8px; background: #141c29; font-size: 14px; }
 
 .strategies { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .strategy {

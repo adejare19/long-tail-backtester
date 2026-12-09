@@ -10,9 +10,9 @@ Built for the **Superteam Earn Long Tail track: Trading and Financial Markets wi
 2. **Pick a strategy**: Buy and Hold (the baseline), Buy the Dip, or Momentum Breakout. Each rule has plain-language parameters.
 3. **Run the backtest** on real historical OHLCV candles (hour or day). Signals are computed on a candle's close and execute at the next candle's open, so the test cannot peek at the future. Taker fee and slippage apply on every fill, and the result shows the return before costs too, so you can see what the fees take.
 4. **See the results**: equity curve, total return, return vs Buy and Hold, max drawdown, win rate, trade count, fees paid, slippage cost, and a full trades table. Every result carries its assumptions, its observation window, and warnings for small samples and for orders that are large against the pool reserve.
-5. **Check the bias in the cohort lab**: the same rule runs on a cohort of pools created in one window (8 December 2026, 20:00 to 21:00 UTC), each observed over its first 5 hours with minute candles. Pools are kept whether they survived or not. The lab reports the median net return across all pools against the median on survivors only, the failure rate (dead plus never-traded, out of the whole sampled cohort), the catastrophic-loss count, and the drawdown distribution. Pools that never traded and pools with too few candles are shown as such, never hidden. If fewer than 10 pools have enough data, or the rule made no trades, it refuses a verdict and says so.
+5. **Check the bias in the cohort lab**: the same rule runs on a cohort of pools created in one window (8 December 2026, 20:00 to 21:00 UTC), each observed over its first 5 hours with minute candles. Pools are kept whether they survived or not. The lab reports the median net return across all pools against the median on survivors only, the three buckets (backtested, near-dead by reserve, unknown) each with its denominator, the catastrophic-loss count, and the drawdown distribution. There is no single headline failure rate: most pools are unclassified, so a rate without its denominator misleads. Pools that never traded and pools with too few candles are shown as such, never hidden. If fewer than 10 pools have enough data, fewer than 3 survivors or fewer than 3 dead pools, or the rule made no trades, it refuses a verdict and says so.
 
-    The bundled cohort (1,200 pools sampled, fetched 9 December 2026) gives a real comparison. Only 35 pools had enough price data to backtest; 1,165 produced too few trades to judge, which is itself the finding: most new pools barely trade at all. Of the 35, 13 survived and 22 were dead at the end of their 5-hour window. Buy the Dip returned a median of -49.7% net across the pools with data and -49.8% on survivors only, so testing on survivors alone did not flatter this rule. The dip rule traded about as often on dead pools (median 3 trades) as on survivors (median 2), but its trades on dead pools roughly broke even (median -2.4%) while its trades on survivors lost heavily. Buy and Hold returned a median of -14.5% across the pools with data, and a median of +33.8% on the dead pools alone: a pool that pumps from near zero stays above its first price even after crashing 90% from its high. Gross (before costs) the dip median was -30.5%, so about 19 points of the loss is fees and slippage at the 1.25% fee and 1.0% slippage defaults. Seven of the 35 pools lost 90% or more. Median max drawdown was 60.8%. The rule made 100 trades in total, a median of 3 per pool.
+    The bundled cohort (1,200 pools sampled, fetched 9 December 2026) gives a real comparison. Only 35 pools had enough price data to backtest; 1,165 had too little price history to judge, which is insufficient coverage, not proof the pools did not trade: CoinGecko omits minutes with no trades, so few candles means few trading minutes. Of the 1,165, 462 had reserves under $1,000 (near-dead by the project's own threshold, 264 under $100), 1 had no reserve data at all, and 702 had reserves of $1,000 or more. Of the 35 backtested, 13 survived and 22 were dead at the end of their 5-hour window, so 62.9% of the pools with data were dead and 37.1% survived. A pool needed 30 or more minute candles in its first 5 hours to qualify, so only the most active pools were backtested; that is itself a selection effect, so the 62.9% describes the most active pools, not all new pools. Buy the Dip returned a median of -49.7% net across the pools with data and -49.8% on survivors only, so testing on survivors alone did not flatter this rule. The dip rule traded about as often on dead pools (median 3 trades) as on survivors (median 2), but its trades on dead pools roughly broke even (median -2.4%) while its trades on survivors lost heavily. Buy and Hold returned a median of -14.5% across the pools with data, and a median of +33.8% on the dead pools alone: a pool that pumps from near zero stays above its first price even after crashing 90% from its high. Gross (before costs) the dip median was -30.5%, so about 19 points of the loss is fees and slippage at the 1.25% fee and 1.0% slippage defaults. Seven of the 35 pools lost 90% or more. Median max drawdown was 60.8%. The rule made 100 trades in total, a median of 3 per pool.
 6. **Wallet view**: paste a Solana address to see its SOL and SPL token balances, priced from CoinGecko where a price is known. Balances come from the public Solana RPC. Read-only; nothing is signed.
 
 ## Quick start
@@ -21,7 +21,7 @@ Built for the **Superteam Earn Long Tail track: Trading and Financial Markets wi
 git clone https://github.com/adejare19/long-tail-backtester.git
 cd long-tail-backtester
 npm install   # no dependencies; this only verifies the package
-npm test      # 29 unit tests: backtest engine, proxy, and cohort summary
+npm test      # 33 unit tests: backtest engine, proxy, and cohort summary
 npm start     # serves the app on http://localhost:3000
 ```
 
@@ -77,7 +77,21 @@ The engine is pure JavaScript with no dependencies (`public/backtest.mjs`) and i
 
 A pool looks dead when any of these hold: no trades in the last 24 hours, reserve under $1,000, or price down 90% or more from its highest close. The high used is the highest close, not the highest tick: a single bad tick must not decide the verdict. The demo QRL pool has a real $36.11 high tick on a $0.0001 token; the rule ignores it and uses the highest close instead, which still shows a 99.86% collapse.
 
+When the data a leg needs is missing, the pool is unknown, not dead. Missing transaction counts, a missing reserve, or a missing price can never prove anything: a pool that reports nothing is unknown, while a pool that reports an explicit zero (zero trades, zero reserve) is dead on that leg. One confirmed dead leg is enough to call a pool dead even when another leg's data is missing.
+
 Separately, a pool is flagged as a possible honeypot when it has at least 20 buyers in 24h but sellers are 5% or fewer of buyers. QRL is the demo example: 2,022 buyers against 15 sellers in 24h. That is a warning, not a death verdict: the exit the backtest assumes may be impossible.
+
+## Reproducing the cohort
+
+The bundled cohort (`public/cohort-data.json`) is built from the raw fetch in `demo/cohort-raw.json`, which is not shipped (2.86 MB). `demo/cohort-seed.json` is the small committed check: window, method, the three bucket counts with denominators, and all 35 backtested pools, so a judge can verify the counts without the raw dump. To rebuild the cohort from scratch, fetch it again and recompute:
+
+```bash
+export COINGECKO_API_KEY=<your CoinGecko Pro key>
+python3 scripts/build-cohort-data.py --window-start 2026-12-08T20:00:00Z --window-end 2026-12-08T21:00:00Z --timeframe minute --target 1200 --traded-only
+node scripts/run-cohort.mjs   # writes public/cohort-data.json from demo/cohort-raw.json
+```
+
+The builder needs only `COINGECKO_API_KEY` in the environment and talks to the CoinGecko Pro API directly. The new-pools feed moves while paging, so a fresh fetch is a new sample of the same window, not a byte-identical copy.
 
 ## Verified numbers from the demo data
 

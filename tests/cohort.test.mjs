@@ -19,6 +19,7 @@ const approx = (actual, expected, msg) => {
 function pool(status, dipReturn, holdReturn, extra = {}) {
   return {
     status,
+    reserveUsd: extra.reserveUsd ?? null,
     dip: {
       totalReturnPct: dipReturn, tradeCount: extra.trades ?? 2,
       winRatePct: 50, maxDrawdownPct: extra.drawdown ?? 10,
@@ -59,8 +60,14 @@ test('summarize: medians with and without the dead pools', () => {
   assert.equal(s.survivors, 6);
   assert.equal(s.dead, 4);
   assert.equal(s.insufficient, 0);
-  approx(s.failureRatePct, 40, 'failure rate');
-  assert.equal(s.catastrophicLosses, 3);
+  // Buckets, each with its denominator: 4 of 10 pools with data were dead,
+  // 6 of 10 survived, none lacked data. There is no single failure rate.
+  assert.equal(s.failureRatePct, undefined);
+  approx(s.confirmedDeadAmongEvaluablePct, 40, 'dead share of pools with data');
+  approx(s.survivorsAmongEvaluablePct, 60, 'survivor share of pools with data');
+  approx(s.insufficientSharePct, 0, 'insufficient share');
+  assert.equal(s.nearDeadByReserve, 0);
+  assert.equal(s.unknownInsufficient, 0);
   assert.equal(s.totalTrades, 20);
   approx(s.medianDipNetAll, 12.5, 'median dip, all pools');
   approx(s.medianDipNetSurvivors, 22.5, 'median dip, survivors only');
@@ -108,7 +115,7 @@ test('summarize: verdict refused below 10 pools with data', () => {
   assert.match(s.verdict, /Insufficient data/);
 });
 
-test('summarize: never-traded pools count toward the failure rate', () => {
+test('summarize: never-traded pools are shown separately, not folded into a failure rate', () => {
   const results = [
     pool('survivor', 10, 5),
     pool('survivor', 20, 15),
@@ -120,18 +127,93 @@ test('summarize: never-traded pools count toward the failure rate', () => {
     pool('dead', -100, -99),
     { status: 'never-traded', reason: 'Never traded: no buys or sells recorded.' },
     { status: 'never-traded', reason: 'Never traded: no buys or sells recorded.' },
-    { status: 'insufficient', reason: 'Only 4 minute candles.' },
-    { status: 'insufficient', reason: 'Only 2 minute candles.' },
+    { status: 'insufficient', reserveUsd: 500, reason: 'Only 4 minute candles.' },
+    { status: 'insufficient', reserveUsd: 5000, reason: 'Only 2 minute candles.' },
   ];
   const s = summarize(results);
   assert.equal(s.poolsConsidered, 12);
   assert.equal(s.poolsWithData, 8);
   assert.equal(s.neverTraded, 2);
   assert.equal(s.insufficient, 2);
-  // Failure rate: (2 dead + 2 never-traded) / 12 pools = 33.33%.
-  approx(s.failureRatePct, 33.33, 'failure rate counts dead and stillborn');
+  // No single failure rate: the dead share is of the pools with data, and
+  // the near-dead bucket is of the pools without data.
+  assert.equal(s.failureRatePct, undefined);
+  approx(s.confirmedDeadAmongEvaluablePct, 25, 'dead share of pools with data');
+  approx(s.survivorsAmongEvaluablePct, 75, 'survivor share of pools with data');
+  approx(s.insufficientSharePct, 16.67, 'insufficient share of the sample');
+  assert.equal(s.nearDeadByReserve, 1);
+  assert.equal(s.nearDeadByReserveUnder100, 0);
+  assert.equal(s.unknownInsufficient, 0);
   assert.equal(s.verdictRefused, true); // only 8 pools with data
   assert.match(s.verdict, /Insufficient data/);
+});
+
+test('summarize: verdict refused when one group is too small (12 dead, 0 survivors)', () => {
+  // 12 pools with data and 24 trades, so the old gates pass. Without a
+  // per-group minimum the code calls .toFixed() on a null survivor median
+  // and throws. The verdict must be refused instead, naming the short group.
+  const results = Array.from({ length: 12 }, (_, i) => pool('dead', -90 - i, -95));
+  const s = summarize(results);
+  assert.equal(s.poolsWithData, 12);
+  assert.equal(s.survivors, 0);
+  assert.equal(s.dead, 12);
+  assert.equal(s.medianDipNetSurvivors, null);
+  assert.equal(s.verdictRefused, true);
+  assert.match(s.verdict, /Insufficient data/);
+  assert.match(s.verdict, /0 survivor/);
+});
+
+test('summarize: verdict refused when one group is too small (12 survivors, 0 dead)', () => {
+  const results = Array.from({ length: 12 }, (_, i) => pool('survivor', 10 + i, 5));
+  const s = summarize(results);
+  assert.equal(s.poolsWithData, 12);
+  assert.equal(s.survivors, 12);
+  assert.equal(s.dead, 0);
+  assert.equal(s.medianDipNetDead, null);
+  assert.equal(s.verdictRefused, true);
+  assert.match(s.verdict, /Insufficient data/);
+  assert.match(s.verdict, /0 dead pool/);
+});
+
+test('summarize: three buckets with denominators', () => {
+  // 10 pools with data (6 survivors, 4 dead) and 10 without: 3 near-dead
+  // by reserve under $100, 2 more under $1,000, 1 with no reserve data,
+  // 4 with reserves of $1,000 or more.
+  const results = [
+    pool('survivor', 10, 5),
+    pool('survivor', 15, 10),
+    pool('survivor', 20, 15),
+    pool('survivor', 25, 20),
+    pool('survivor', 30, 25),
+    pool('survivor', 35, 30),
+    pool('dead', -100, -99),
+    pool('dead', -95, -96),
+    pool('dead', -90, -92),
+    pool('dead', -85, -88),
+    { status: 'insufficient', reserveUsd: 50, reason: 'Only 4 minute candles.' },
+    { status: 'insufficient', reserveUsd: 90, reason: 'Only 3 minute candles.' },
+    { status: 'insufficient', reserveUsd: 99, reason: 'Only 5 minute candles.' },
+    { status: 'insufficient', reserveUsd: 500, reason: 'Only 2 minute candles.' },
+    { status: 'insufficient', reserveUsd: 999, reason: 'Only 6 minute candles.' },
+    { status: 'insufficient', reserveUsd: null, reason: 'Only 1 minute candle.' },
+    { status: 'insufficient', reserveUsd: 1500, reason: 'Only 7 minute candles.' },
+    { status: 'insufficient', reserveUsd: 5000, reason: 'Only 8 minute candles.' },
+    { status: 'insufficient', reserveUsd: 12000, reason: 'Only 9 minute candles.' },
+    { status: 'insufficient', reserveUsd: 80000, reason: 'Only 10 minute candles.' },
+  ];
+  const s = summarize(results);
+  assert.equal(s.poolsConsidered, 20);
+  assert.equal(s.poolsWithData, 10);
+  assert.equal(s.insufficient, 10);
+  assert.equal(s.nearDeadByReserve, 5);
+  assert.equal(s.nearDeadByReserveUnder100, 3);
+  assert.equal(s.unknownInsufficient, 1);
+  approx(s.confirmedDeadAmongEvaluablePct, 40, 'dead share of pools with data');
+  approx(s.survivorsAmongEvaluablePct, 60, 'survivor share of pools with data');
+  approx(s.insufficientSharePct, 50, 'insufficient share of the sample');
+  assert.equal(s.verdictRefused, false);
+  assert.match(s.verdict, /5 had reserves under \$1,000/);
+  assert.match(s.verdict, /1 had no reserve data/);
 });
 
 test('summarize: verdict refused when the cohort made no trades', () => {

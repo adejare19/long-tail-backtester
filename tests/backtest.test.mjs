@@ -251,6 +251,45 @@ test('candles with bad prices are dropped, not trusted', () => {
   approx(r.endEquity, 1100, 'end equity ignores the bad candle');
 });
 
+test('deadPoolCheck: missing data is unknown, not dead', () => {
+  // Nothing reported at all: unknown, with reasons saying what is missing.
+  const empty = deadPoolCheck({}, 1.0);
+  assert.equal(empty.isDead, false);
+  assert.equal(empty.unknown, true);
+  assert.equal(empty.reasons.length, 0);
+  assert.ok(empty.unknownReasons.some((r) => r.includes('Transaction data missing')));
+  assert.ok(empty.unknownReasons.some((r) => r.includes('Reserve data missing')));
+  assert.ok(empty.unknownReasons.some((r) => r.includes('Price data missing')));
+
+  // Reserve missing but everything else healthy: unknown, not dead.
+  const noReserve = {
+    transactions: { h24: { buys: 100, sells: 90 } },
+    base_token_price_usd: '1.00',
+  };
+  const r2 = deadPoolCheck(noReserve, 1.1);
+  assert.equal(r2.isDead, false);
+  assert.equal(r2.unknown, true);
+
+  // Explicit zero is a confirmed value, not missing data: dead.
+  const explicitZero = {
+    transactions: { h24: { buys: 0, sells: 0 } },
+    reserve_in_usd: '0',
+    base_token_price_usd: '1.00',
+  };
+  const r3 = deadPoolCheck(explicitZero, 1.1);
+  assert.equal(r3.isDead, true);
+  assert.equal(r3.unknown, false);
+
+  // One confirmed dead leg is enough, even when other data is missing.
+  const tinyReserveNoTx = {
+    reserve_in_usd: '12.50',
+    base_token_price_usd: '1.00',
+  };
+  const r4 = deadPoolCheck(tinyReserveNoTx, 1.1);
+  assert.equal(r4.isDead, true);
+  assert.equal(r4.unknown, false);
+});
+
 test('deadPoolCheck: flags no trades, tiny reserve, and 90%+ collapse', () => {
   const healthy = {
     transactions: { h24: { buys: 100, sells: 90 } },

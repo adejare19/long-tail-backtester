@@ -1,0 +1,389 @@
+{
+ "what": "Seed file for verifying the Long Tail cohort lab without the 2.86 MB raw fetch. It carries the window, the method, the three bucket counts with denominators, and every backtested pool. Rebuild the full file with: COINGECKO_API_KEY=<key> python3 scripts/build-cohort-data.py --window-start 2026-12-08T20:00:00Z --window-end 2026-12-08T21:00:00Z --timeframe minute --target 1200 --traded-only && node scripts/run-cohort.mjs",
+ "windowStart": "2026-12-08T20:00:00Z",
+ "windowEnd": "2026-12-08T21:00:00Z",
+ "fetchedAt": "2026-12-09T01:47:05.582387+00:00",
+ "timeframe": "minute",
+ "observationWindow": "Each pool’s first 5 hours after creation, minute candles. Same age window for every pool.",
+ "method": "Pools created in the window, sampled systematically (every Nth pool in creation order) from the CoinGecko new_pools feed. No survival filter. The feed moves while paging, so this is a sample, not a census. A pool needed 30 or more minute candles in its first 5 hours to qualify, so only the most active pools were backtested; that is itself a selection effect. CoinGecko omits minutes with no trades, so few candles means few trading minutes; this does not prove the pools did not trade.",
+ "limitations": "Only the most active pools had enough price history to backtest. Pools without enough price data are reported in three buckets (near-dead by reserve under $1,000, reserve $1,000 or more, reserve not reported) instead of a single failure rate.",
+ "sampled": 1200,
+ "inWindowFound": 2538,
+ "inWindowTotal": 2538,
+ "strategy": "Buy the Dip (dip 5%, take profit 10%, max hold 48 candles)",
+ "feeRate": 0.0125,
+ "slippageRate": 0.01,
+ "minCandles": 30,
+ "buckets": {
+  "backtested": 35,
+  "confirmedDeadAmongBacktested": 22,
+  "confirmedDeadAmongBacktestedPct": 62.9,
+  "survivorsAmongBacktested": 13,
+  "survivorsAmongBacktestedPct": 37.1,
+  "insufficient": 1165,
+  "insufficientSharePct": 97.1,
+  "nearDeadByReserveUnder1000": 462,
+  "nearDeadByReserveUnder100": 264,
+  "unknownInsufficientNoReserveData": 1,
+  "neverTraded": 0,
+  "catastrophicLosses": 7,
+  "totalTrades": 100,
+  "medianDipNetAll": -49.7,
+  "medianDipNetSurvivors": -49.8,
+  "medianDipNetDead": -2.4,
+  "medianHoldNetAll": -14.5,
+  "medianDrawdownPct": 60.8
+ },
+ "evaluablePools": [
+  {
+   "address": "Cy7Rdh9Rbj7SPefgY6N9wnDG1U8xnV5cEYrHJXVKob19",
+   "name": "CALLWHEEL / SOL",
+   "dex": "pump-fun",
+   "status": "survivor",
+   "dipReturnPct": 25.83,
+   "holdReturnPct": 82.32,
+   "tradeCount": 3,
+   "maxDrawdownPct": 10.28
+  },
+  {
+   "address": "2ckZYVg2DJpDPyqhHB1a3QM8pJz2RmksG5WK5hLoywAW",
+   "name": "RBC / SOL",
+   "dex": "pumpswap",
+   "status": "survivor",
+   "dipReturnPct": -36.53,
+   "holdReturnPct": -92.02,
+   "tradeCount": 2,
+   "maxDrawdownPct": 53.49
+  },
+  {
+   "address": "AherfUu4PxTjvGVhNJXJoRLHgV9soJeNycGqm5YLzkcn",
+   "name": "Qfloat / SOL",
+   "dex": "pump-fun",
+   "status": "survivor",
+   "dipReturnPct": -49.72,
+   "holdReturnPct": -77.56,
+   "tradeCount": 2,
+   "maxDrawdownPct": 66.52
+  },
+  {
+   "address": "DhP5DiuzqhFarFm1A82Y2uNRoraQeeSvEkSJ8gwbHsSs",
+   "name": "ACR / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": 0,
+   "holdReturnPct": 1200794.2,
+   "tradeCount": 0,
+   "maxDrawdownPct": 0
+  },
+  {
+   "address": "F1o2NtqYk6p5No5xTYnAND5jpsK757JSpnPcXuLKD6zQ",
+   "name": "INU / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": 43.43,
+   "holdReturnPct": 74.94,
+   "tradeCount": 5,
+   "maxDrawdownPct": 12.19
+  },
+  {
+   "address": "7h6uaHgte9r8s3RwfEaTpYsfVHnegy7NfvbtzN3qr4oD",
+   "name": "RobRun / SOL",
+   "dex": "meteora-damm-v2",
+   "status": "dead",
+   "dipReturnPct": -100,
+   "holdReturnPct": -100,
+   "tradeCount": 3,
+   "maxDrawdownPct": 100
+  },
+  {
+   "address": "3Vvos9veNuRqfJQwoK3boRa7J71PNs61Zr6i1iXSaMLC",
+   "name": "QRL / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": 1032018.86,
+   "holdReturnPct": 5157014.68,
+   "tradeCount": 5,
+   "maxDrawdownPct": 9.41
+  },
+  {
+   "address": "2nvQ3im1Ntw5xXZHwj2CcqdMqX4mX2Qkg4oz9d414KV8",
+   "name": "SPURDO / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": -94.91,
+   "holdReturnPct": -94.44,
+   "tradeCount": 4,
+   "maxDrawdownPct": 96.1
+  },
+  {
+   "address": "BNm7cTfgTh1ZPgtYkoFCDudRC1BraDfQUaj6HHMV6PqY",
+   "name": "STONK / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": 0,
+   "holdReturnPct": 12938745.94,
+   "tradeCount": 0,
+   "maxDrawdownPct": 0
+  },
+  {
+   "address": "AEU9Sw8Co6YtW3A8fRtqp4BLiBYxwiTi6JBQK5VjceVY",
+   "name": "KODA / SOL",
+   "dex": "pumpswap",
+   "status": "survivor",
+   "dipReturnPct": -60.1,
+   "holdReturnPct": -92.72,
+   "tradeCount": 1,
+   "maxDrawdownPct": 60.1
+  },
+  {
+   "address": "75oJfTpgS5nXrZpZa9cArRUP7guroSx4FCk4VqggwDTG",
+   "name": "RUMORS / WBTC",
+   "dex": "pump-fun",
+   "status": "dead",
+   "dipReturnPct": 386.94,
+   "holdReturnPct": 1255.56,
+   "tradeCount": 6,
+   "maxDrawdownPct": 51.06
+  },
+  {
+   "address": "2vDDaWAxYRuKVwscHrRSNfFQ5X6RvgX4tMJhedSaApPY",
+   "name": "STONK / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": 0,
+   "holdReturnPct": -99.93,
+   "tradeCount": 0,
+   "maxDrawdownPct": 0
+  },
+  {
+   "address": "E8SUmR9YFx72BgVd7HHPzZm6EYsCGZM9x89r7Xy8Kq6W",
+   "name": "SPURDO / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": -98.87,
+   "holdReturnPct": -99.02,
+   "tradeCount": 5,
+   "maxDrawdownPct": 99.31
+  },
+  {
+   "address": "m1TauLvt66hFryV3eFvXg56xAS2zeRaMReNo2z1w2kA",
+   "name": "INU / SOL",
+   "dex": "meteora-damm-v2",
+   "status": "dead",
+   "dipReturnPct": -98.66,
+   "holdReturnPct": -93.09,
+   "tradeCount": 4,
+   "maxDrawdownPct": 99.16
+  },
+  {
+   "address": "3Bvawzu7hKqEq3pyN8krvUUmBpAK13P8ZqoaWjPXAsgs",
+   "name": "TREEHORSE / SOL",
+   "dex": "orca",
+   "status": "dead",
+   "dipReturnPct": -4.76,
+   "holdReturnPct": 1.68,
+   "tradeCount": 1,
+   "maxDrawdownPct": 8.23
+  },
+  {
+   "address": "A98bCDWrnJZPeKcPw8bkZ2Pmmq14tHHXg8jgRRzeY4tQ",
+   "name": "USELESS / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": -88.88,
+   "holdReturnPct": -100,
+   "tradeCount": 5,
+   "maxDrawdownPct": 92.47
+  },
+  {
+   "address": "4YV5rjVp38Y1byZCPhGDZP7Q2VGj6mhSgdfU3Soca3PH",
+   "name": "MIM / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": -98.22,
+   "holdReturnPct": -95.77,
+   "tradeCount": 1,
+   "maxDrawdownPct": 98.3
+  },
+  {
+   "address": "72M2oFKRDEFFNkkRWL24uUtVbECgKeLdaFaaF3VQYKer",
+   "name": "MONERO / USDC",
+   "dex": "raydium-clmm",
+   "status": "survivor",
+   "dipReturnPct": 0,
+   "holdReturnPct": -4.32,
+   "tradeCount": 0,
+   "maxDrawdownPct": 0
+  },
+  {
+   "address": "oHTZDnKa35w48DvmY2CJyNJHUujsY165u2ytN1CFAVC",
+   "name": "z0 / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": -89.41,
+   "holdReturnPct": -90.01,
+   "tradeCount": 5,
+   "maxDrawdownPct": 89.41
+  },
+  {
+   "address": "396z9545y34CR2mtZXgoDBjsbif4fmxxvTm6tBEFveh4",
+   "name": "wSol / SOL",
+   "dex": "pump-fun",
+   "status": "survivor",
+   "dipReturnPct": -61.53,
+   "holdReturnPct": -58.99,
+   "tradeCount": 2,
+   "maxDrawdownPct": 73.73
+  },
+  {
+   "address": "74JAyQ3iHjVNzFVfjN4CsmR2vn1B79JvHXUrVrWVjbJW",
+   "name": "z0 / SOL",
+   "dex": "pumpswap",
+   "status": "survivor",
+   "dipReturnPct": 132.83,
+   "holdReturnPct": 3598.24,
+   "tradeCount": 4,
+   "maxDrawdownPct": 56.74
+  },
+  {
+   "address": "9dJkqJ5MV8HrZgWLFCyJeDW8bFfstEfnrQqyqkGvGc6b",
+   "name": "INU / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": -97.45,
+   "holdReturnPct": -95.45,
+   "tradeCount": 3,
+   "maxDrawdownPct": 98.01
+  },
+  {
+   "address": "7x1mBpa8r3yuxgN5gxDxxdBFUSc7bU1tfrVnjosepNM2",
+   "name": "PIZZA / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": 14.37,
+   "holdReturnPct": 80.84,
+   "tradeCount": 3,
+   "maxDrawdownPct": 12.3
+  },
+  {
+   "address": "8zsEibrs72ysRMoihu8cj5a8XdzY8cYtgqxKUFrR1PCR",
+   "name": "TAMTRY / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": 1877055.98,
+   "holdReturnPct": 3206563.92,
+   "tradeCount": 3,
+   "maxDrawdownPct": 19.95
+  },
+  {
+   "address": "giBGPNSK1Xhkc1NwCseCq4sa5nHLSHYBRvXqV82CZXG",
+   "name": "BWICK / SOL",
+   "dex": "pump-fun",
+   "status": "survivor",
+   "dipReturnPct": -71.8,
+   "holdReturnPct": -6.32,
+   "tradeCount": 5,
+   "maxDrawdownPct": 79.24
+  },
+  {
+   "address": "7MSY81RqctJX1Td2EafN6SmMnJHvxNfJbJwq5hdP77uM",
+   "name": "Tamtry / SOL",
+   "dex": "meteora-damm-v2",
+   "status": "dead",
+   "dipReturnPct": 10.12,
+   "holdReturnPct": 313.94,
+   "tradeCount": 1,
+   "maxDrawdownPct": 26.01
+  },
+  {
+   "address": "87bjqMnfHXVhBwSqjsJH4ioAB4QdPof8qLshrPbeCPL7",
+   "name": "BWICK / SOL",
+   "dex": "meteora-damm-v2",
+   "status": "dead",
+   "dipReturnPct": 14.11,
+   "holdReturnPct": 484.58,
+   "tradeCount": 1,
+   "maxDrawdownPct": 2.24
+  },
+  {
+   "address": "44bR82ZV36ZCRX7WuJNCFMcYZeCLTaxuEoStbytoWUVh",
+   "name": "Nvidia / NVDAx",
+   "dex": "pump-fun",
+   "status": "survivor",
+   "dipReturnPct": -84.25,
+   "holdReturnPct": -14.46,
+   "tradeCount": 2,
+   "maxDrawdownPct": 86.44
+  },
+  {
+   "address": "7NTGdCsAUnsqQ9CusprttVbL8o4KbZE8CeGjLTRx3Ts8",
+   "name": "Tamtry / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": -53.99,
+   "holdReturnPct": 117.85,
+   "tradeCount": 5,
+   "maxDrawdownPct": 75.23
+  },
+  {
+   "address": "HGVEPUgnvMUBKMAwVetfuitwHK921nsTerFgFA3eLz3D",
+   "name": "UBF / SOL",
+   "dex": "pumpswap",
+   "status": "dead",
+   "dipReturnPct": 0,
+   "holdReturnPct": 65.9,
+   "tradeCount": 0,
+   "maxDrawdownPct": 0
+  },
+  {
+   "address": "4XAk8SSPdDTeXcRBUu7KNppxjyfZ4wahNSZiVXdsUgwx",
+   "name": "ETCHYMAS / SOL",
+   "dex": "pump-fun",
+   "status": "survivor",
+   "dipReturnPct": -64.03,
+   "holdReturnPct": -52.5,
+   "tradeCount": 2,
+   "maxDrawdownPct": 67.22
+  },
+  {
+   "address": "E1xthRoe4GqWMccGZknPN9scEk1441dcVX9PqRrP7sCe",
+   "name": "NVDGE / SOL",
+   "dex": "meteora-damm-v2",
+   "status": "dead",
+   "dipReturnPct": -100,
+   "holdReturnPct": -100,
+   "tradeCount": 3,
+   "maxDrawdownPct": 100
+  },
+  {
+   "address": "Bk3vuSCpXzMUdSdZYTW8zQDL9W8dX8fpTqRkCK8W9XQ6",
+   "name": "SOTHOTH / ANT",
+   "dex": "pump-fun",
+   "status": "survivor",
+   "dipReturnPct": -30.14,
+   "holdReturnPct": 15.41,
+   "tradeCount": 10,
+   "maxDrawdownPct": 69.72
+  },
+  {
+   "address": "DRj3j537HAkUuYnHT5ykfd6PBfYv2kJc7CUS2SziqdAv",
+   "name": "Clavicular / SOL",
+   "dex": "pump-fun",
+   "status": "survivor",
+   "dipReturnPct": -59.31,
+   "holdReturnPct": -48.01,
+   "tradeCount": 1,
+   "maxDrawdownPct": 60.76
+  },
+  {
+   "address": "5t7J1YmUAev89jE6ejJWWLeEhdoyCRgTbwkmTWToqRDS",
+   "name": "SAYLOR / BITCOINER",
+   "dex": "pump-fun",
+   "status": "survivor",
+   "dipReturnPct": -49.79,
+   "holdReturnPct": -44.98,
+   "tradeCount": 3,
+   "maxDrawdownPct": 62.2
+  }
+ ]
+}
