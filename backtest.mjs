@@ -12,15 +12,20 @@
  * - Trades execute at the NEXT candle's open.
  * - The final exit, if still holding, executes at the last candle's close.
  * - Buy fill = open * (1 + slippage). Sell fill = open * (1 - slippage).
- * - Fee is charged on the notional of every fill (taker fee, default 0.05%).
+ * - Fee is charged on the notional of every fill (taker fee, default 1.25%).
  * - Buy: fee taken from cash first, the rest buys shares.
  *   Sell: fee taken from gross proceeds.
  * - One position at a time, all-in. No leverage, no shorting.
+ * - Candles are sorted by time and duplicate timestamps are dropped before
+ *   the run; candles with unusable prices are dropped too. The result
+ *   reports how many were dropped.
  *
  * Strategies:
  * - hold: buy at the open of the first candle, sell at the close of the last.
  * - dip: buy when the close falls dipPct below the highest close seen since
- *   the last exit (or since the start). Sell when the close reaches
+ *   the last exit (or since the start). The reference high resets to the
+ *   close of the candle in which an exit executes, so the rule cannot buy
+ *   again immediately after a losing exit. Sell when the close reaches
  *   takeProfitPct above the entry price, or after maxHold candles.
  * - breakout: buy when the close breaks above the highest close of the
  *   previous `lookback` candles. Sell when the close breaks below the lowest
@@ -38,7 +43,7 @@ export const STRATEGIES = {
   dip: {
     id: 'dip',
     name: 'Buy the Dip',
-    description: 'Buy when the price falls a set percentage below its recent high. Sell on a set recovery or after a maximum hold.',
+    description: 'Buy when the price falls a set percentage below its recent high. The high resets after every exit, so the rule cannot rebuy straight after a losing exit. Sell on a set recovery or after a maximum hold.',
     params: [
       { key: 'dipPct', label: 'Dip below recent high (%)', def: 5, min: 1, max: 50, step: 0.5 },
       { key: 'takeProfitPct', label: 'Take profit (%)', def: 10, min: 1, max: 100, step: 1 },
@@ -58,9 +63,21 @@ export const STRATEGIES = {
 
 export const DEFAULTS = {
   capital: 1000,
-  feeRate: 0.0005, // 0.05% taker
-  slippageRate: 0.001, // 0.1%
+  // 1.25% taker fee: the verified PumpSwap fee for a freshly graduated pool
+  // (pump.fun fee page, Nov 2026), falling to 0.30% as market cap grows.
+  // Long-tail pools are mostly fresh graduates, so the top of the ladder is
+  // the honest default. It is an assumption: Raydium charges 0.25% and
+  // non-canonical PumpSwap pools 0.30%. Adjust per DEX in the app.
+  feeRate: 0.0125,
+  // 1.0% slippage: a flat rate cannot capture price impact in thin pools,
+  // so the default is deliberately high for long-tail markets. The app warns
+  // when an order is large relative to the pool reserve.
+  slippageRate: 0.01,
 };
+
+// Minimum candles for a result to support a verdict. Below this the result
+// is still computed, but it carries a small-sample warning.
+export const MIN_CANDLES_FOR_VERDICT = 30;
 
 /**
  * Run one backtest.
@@ -81,12 +98,33 @@ export function runBacktest(candles, options = {}) {
   if (feeRate < 0 || feeRate >= 1) return { error: 'Fee rate must be between 0 and 1.' };
   if (slippageRate < 0 || slippageRate >= 1) return { error: 'Slippage must be between 0 and 1.' };
 
-  // Drop candles with unusable closes (zero, negative, non-numeric).
-  const clean = candles.filter((k) => Number.isFinite(k.c) && k.c > 0 && Number.isFinite(k.o) && k.o > 0);
+  // Sort by time, drop duplicate timestamps, drop candles with unusable
+  // closes (zero, negative, non-numeric). The counts are reported so a
+  // caller can see data was thrown away.
+  const sorted = [...candles].sort((a, b) => a.t - b.t);
+  const deduped = [];
+  const seenTimes = new Set();
+  let droppedDuplicates = 0;
+  for (const k of sorted) {
+    if (seenTimes.has(k.t)) { droppedDuplicates += 1; continue; }
+    seenTimes.add(k.t);
+    deduped.push(k);
+  }
+  const clean = deduped.filter((k) => Number.isFinite(k.c) && k.c > 0 && Number.isFinite(k.o) && k.o > 0);
+  const droppedBadPrices = deduped.length - clean.length;
+  const droppedCandles = droppedDuplicates + droppedBadPrices;
   if (clean.length < 2) return { error: 'Not enough usable candles (prices must be positive numbers).' };
 
   const def = STRATEGIES[strategy];
   if (!def) return { error: `Unknown strategy: ${strategy}` };
+
+  const warnings = [];
+  if (droppedCandles > 0) {
+    warnings.push(`Dropped ${droppedCandles} candle${droppedCandles === 1 ? '' : 's'} (${droppedBadPrices} bad price${droppedBadPrices === 1 ? '' : 's'}, ${droppedDuplicates} duplicate timestamp${droppedDuplicates === 1 ? '' : 's'}).`);
+  }
+  if (clean.length < MIN_CANDLES_FOR_VERDICT) {
+    warnings.push(`Small sample: only ${clean.length} candles. A result on this few candles cannot support a verdict.`);
+  }
 
   const params = {};
   for (const p of def.params) params[p.key] = Number(options[p.key] ?? p.def);
@@ -148,8 +186,19 @@ export function runBacktest(candles, options = {}) {
       if (eq > peak) peak = eq;
       const dd = peak > 0 ? ((peak - eq) / peak) * 100 : 0;
       if (dd > maxDrawdown) maxDrawdown = dd;
+      // Count candles held, mirroring the signal branch: the exit candle
+      // itself is not counted.
+      if (i < clean.length - 1) barsHeld += 1;
     }
     sell(clean.length - 1, clean[clean.length - 1].c, clean[clean.length - 1].t);
+    // The final equity point must reflect the exit costs, not the marked close.
+    equityCurve[equityCurve.length - 1].equity = cash;
+    // Drawdown must include the exit costs too: if the exit leaves less cash
+    // than the marked close, the true drawdown is larger.
+    if (cash < peak) {
+      const exitDd = ((peak - cash) / peak) * 100;
+      if (exitDd > maxDrawdown) maxDrawdown = exitDd;
+    }
   } else {
     // Signal-driven strategies. A pending signal from candle i executes at the open of candle i+1.
     let pending = null; // 'buy' | 'sell'
@@ -159,7 +208,13 @@ export function runBacktest(candles, options = {}) {
     for (let i = 0; i < clean.length; i++) {
       // Execute any pending signal at this candle's open.
       if (pending === 'buy' && shares === 0) buy(i, clean[i].o, clean[i].t);
-      else if (pending === 'sell' && shares > 0) sell(i, clean[i].o, clean[i].t);
+      else if (pending === 'sell' && shares > 0) {
+        sell(i, clean[i].o, clean[i].t);
+        // Reset the dip reference high to this candle's close. Without
+        // this, the old high survives the exit and the rule can buy again
+        // at once while the price is still below it.
+        highestClose = clean[i].c;
+      }
       pending = null;
 
       // Mark equity at this candle's close.
@@ -206,6 +261,11 @@ export function runBacktest(candles, options = {}) {
       sell(clean.length - 1, clean[clean.length - 1].c, clean[clean.length - 1].t);
       // The final equity point should reflect the exit, not the marked close.
       equityCurve[equityCurve.length - 1].equity = cash;
+      // Drawdown must include the exit costs too.
+      if (cash < peak) {
+        const exitDd = ((peak - cash) / peak) * 100;
+        if (exitDd > maxDrawdown) maxDrawdown = exitDd;
+      }
     }
   }
 
@@ -220,6 +280,8 @@ export function runBacktest(candles, options = {}) {
     feeRate,
     slippageRate,
     candles: clean.length,
+    droppedCandles,
+    warnings,
     startTime: clean[0].t,
     endTime: clean[clean.length - 1].t,
     startEquity: capital,
@@ -236,24 +298,124 @@ export function runBacktest(candles, options = {}) {
   };
 }
 
+export function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 0) return null;
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+const MIN_POOLS_FOR_VERDICT = 10;
+
+/**
+ * Summarize a cohort of per-pool backtest results.
+ * Each result: { status: 'survivor' | 'dead' | 'insufficient' | 'never-traded',
+ *   dip: { totalReturnPct, tradeCount, maxDrawdownPct },
+ *   dipGross: { totalReturnPct }, hold: { totalReturnPct } }.
+ * The failure rate counts dead pools and never-traded pools out of the whole
+ * sampled cohort. The verdict is refused when fewer than 10 pools have data
+ * or the cohort made no trades in total. Medians are used throughout: one
+ * lucky pool must not carry the headline number.
+ */
+export function summarizeCohort(results) {
+  const withData = results.filter((r) => r.status !== 'insufficient' && r.status !== 'never-traded');
+  const survivors = withData.filter((r) => r.status === 'survivor');
+  const dead = withData.filter((r) => r.status === 'dead');
+  const insufficient = results.filter((r) => r.status === 'insufficient');
+  const neverTraded = results.filter((r) => r.status === 'never-traded');
+  const totalTrades = withData.reduce((sum, r) => sum + (r.dip?.tradeCount ?? 0), 0);
+  const catastrophic = withData.filter((r) => (r.dip?.totalReturnPct ?? 0) <= -90).length;
+  const drawdowns = withData.map((r) => r.dip.maxDrawdownPct);
+
+  const verdictRefused = withData.length < MIN_POOLS_FOR_VERDICT || totalTrades === 0;
+  const medianAll = median(withData.map((r) => r.dip.totalReturnPct));
+  const medianSurvivors = median(survivors.map((r) => r.dip.totalReturnPct));
+  const medianDead = median(dead.map((r) => r.dip.totalReturnPct));
+  const medianHoldAll = median(withData.map((r) => r.hold.totalReturnPct));
+  const medianHoldSurvivors = median(survivors.map((r) => r.hold.totalReturnPct));
+  const medianGrossAll = median(withData.map((r) => r.dipGross.totalReturnPct));
+
+  let verdict = null;
+  if (verdictRefused) {
+    verdict = 'Insufficient data: no verdict. Fewer than 10 pools had enough candles, or the rule made no trades at all.';
+  } else {
+    const gap = medianSurvivors - medianAll;
+    const coverage = `${withData.length} of ${results.length} sampled pools had enough price data to backtest; ${insufficient.length + neverTraded.length} had too little data to judge.`;
+    verdict = gap > 10
+      ? `Testing on survivors only overstates this rule by about ${gap.toFixed(1)} points: median ${medianSurvivors.toFixed(1)}% on survivors against ${medianAll.toFixed(1)}% across the pools with data. ${coverage}`
+      : `The rule held up about as well across the pools with data (median ${medianAll.toFixed(1)}%) as on survivors only (median ${medianSurvivors.toFixed(1)}%). ${coverage}`;
+  }
+
+  return {
+    poolsConsidered: results.length,
+    poolsWithData: withData.length,
+    survivors: survivors.length,
+    dead: dead.length,
+    insufficient: insufficient.length,
+    neverTraded: neverTraded.length,
+    // Failure rate counts every pool that failed, dead or stillborn, out of
+    // the whole sampled cohort, not just the pools with price data.
+    failureRatePct: results.length > 0 ? ((dead.length + neverTraded.length) / results.length) * 100 : null,
+    catastrophicLosses: catastrophic,
+    totalTrades,
+    medianDipNetAll: medianAll,
+    medianDipNetSurvivors: medianSurvivors,
+    medianDipNetDead: medianDead,
+    medianHoldNetAll: medianHoldAll,
+    medianHoldNetSurvivors: medianHoldSurvivors,
+    medianDipGrossAll: medianGrossAll,
+    medianDrawdownPct: median(drawdowns),
+    minDrawdownPct: drawdowns.length > 0 ? Math.min(...drawdowns) : null,
+    maxDrawdownPct: drawdowns.length > 0 ? Math.max(...drawdowns) : null,
+    medianTrades: median(withData.map((r) => r.dip.tradeCount)),
+    verdictRefused,
+    verdict,
+  };
+}
+
 /**
  * Decide whether a pool looks dead, using a transparent rule.
  * A pool is dead when it has no trades in the last 24h, or its reserve
- * is under $1,000, or its price is down 90% or more from its 30-day high.
- * The rule and the inputs are returned so the UI can show its working.
+ * is under $1,000, or its price is down 90% or more from its robust high.
+ * The robust high is the highest CLOSE in the window, not the highest tick:
+ * a single bad tick (like the $36.11 high on a $0.0001 token) must not
+ * decide the verdict on its own. The rule and the inputs are returned so
+ * the UI can show its working.
+ *
+ * Separately, a pool is flagged as a suspected honeypot when far more
+ * buyers than sellers appear in 24h (many people bought, almost nobody
+ * could sell). That is a warning, not a death verdict: the assumed exit
+ * in a backtest may be impossible.
  */
 export function deadPoolCheck(poolAttrs, high30d) {
   const reasons = [];
+  const warnings = [];
   const tx24 = poolAttrs?.transactions?.h24;
   const buys24 = tx24?.buys ?? 0;
   const sells24 = tx24?.sells ?? 0;
+  const buyers24 = tx24?.buyers ?? 0;
+  const sellers24 = tx24?.sellers ?? 0;
   const reserve = Number(poolAttrs?.reserve_in_usd ?? 0);
   const price = Number(poolAttrs?.base_token_price_usd ?? 0);
 
   if (buys24 + sells24 === 0) reasons.push('No trades in the last 24 hours.');
   if (reserve < 1000) reasons.push(`Reserve is $${reserve.toFixed(2)}, under $1,000.`);
   if (high30d > 0 && price > 0 && price <= high30d * 0.1) {
-    reasons.push(`Price is down ${((1 - price / high30d) * 100).toFixed(1)}% from its 30-day high.`);
+    reasons.push(`Price is down ${((1 - price / high30d) * 100).toFixed(1)}% from its highest close.`);
   }
-  return { isDead: reasons.length > 0, reasons, inputs: { buys24, sells24, reserve, price, high30d } };
+  // Honeypot suspicion: lots of buyers, almost no sellers. QRL is the
+  // demo example: 2,022 buyers against 15 sellers in 24h.
+  const honeypotSuspect = buyers24 >= 20 && sellers24 <= buyers24 * 0.05;
+  if (honeypotSuspect) {
+    warnings.push(`${buyers24.toLocaleString('en-US')} buyers but only ${sellers24.toLocaleString('en-US')} sellers in 24h. Almost nobody got out, so the exit this backtest assumes may be impossible. Possible honeypot.`);
+  }
+  return {
+    isDead: reasons.length > 0,
+    reasons,
+    honeypotSuspect,
+    warnings,
+    inputs: { buys24, sells24, buyers24, sellers24, reserve, price, high30d },
+  };
 }

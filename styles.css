@@ -136,4 +136,21 @@ th:first-child, td:first-child { text-align: left; }
 .dead-compare h3 { margin-top: 0; }
 .bias-callout { font-size: 15px; }
 
+.demo-tag {
+  display: inline-block; background: #3a2f12; color: var(--warn);
+  border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 700; margin-left: 6px;
+}
+
+.honeypot-note { margin-top: 10px; padding: 10px; border: 1px solid var(--danger); border-radius: 8px; background: #2a1211; font-size: 14px; }
+
+.warn-note { margin-bottom: 16px; padding: 12px; border: 1px solid var(--warn); border-radius: 8px; background: #2a2111; font-size: 14px; }
+
+.assumptions-panel { margin-bottom: 16px; padding: 12px; border: 1px solid var(--card-border); border-radius: 8px; background: #0f1115; font-size: 13px; color: var(--muted); }
+.assumptions-panel b { color: var(--text); }
+
+.cohort-lab { font-size: 14px; }
+.cohort-lab h3 { margin-top: 0; }
+.cohort-lab .metrics { margin-top: 12px; }
+.cohort-lab button { margin: 12px 0; }
+
 footer { padding-bottom: 32px; }
