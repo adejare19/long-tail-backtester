@@ -95,6 +95,7 @@ button.primary:disabled { opacity: 0.5; cursor: wait; }
 
 .pool-detail { margin-top: 14px; background: #0f1115; border: 1px solid var(--card-border); border-radius: 8px; padding: 14px; }
 .pool-detail h3 { margin: 0 0 8px; }
+#poolDetail { overflow-wrap: anywhere; min-width: 0; }
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
 .stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
 .stat span { color: var(--muted); font-size: 13px; }
